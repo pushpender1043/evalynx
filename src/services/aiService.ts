@@ -21,13 +21,30 @@ import {
 } from '../lib/aiPolicy';
 import { isDemoModeActive, triggerDemoWriteGuard } from '../features/demo/demoStore';
 import {
+  ensureFirebaseAppCheck,
   firebaseApp,
-  getFirebaseInitStatus,
   isFirebaseConfigured,
   requireFirebaseDb,
 } from './firebase';
 
 let lastCallAtMs = 0;
+
+function logAndMapAiError(error: unknown): AiServiceError {
+  if (import.meta.env.DEV && !(error instanceof AiServiceError)) {
+    const rawCode =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code ?? 'unknown')
+        : 'unknown';
+    const rawMessage =
+      error instanceof Error
+        ? error.message
+        : typeof error === 'string'
+          ? error
+          : String(error);
+    console.error('[aiService]', { code: rawCode, message: rawMessage });
+  }
+  return mapAiError(error);
+}
 
 /**
  * Single centralized gateway for all AI calls via Firebase AI Logic (Gemini Developer API provider).
@@ -42,13 +59,14 @@ async function getLazyGenerativeModel() {
     );
   }
 
+  // Always ensure App Check (reCAPTCHA Enterprise) is initialized before any Firebase AI call
+  const appCheckInstance = ensureFirebaseAppCheck();
   const { getAI, getGenerativeModel, GoogleAIBackend } = await import('firebase/ai');
-  const initStatus = getFirebaseInitStatus();
 
   const ai = getAI(firebaseApp, {
     backend: new GoogleAIBackend(),
     // Respect App Check flag (defaults to off until VITE_ENABLE_APP_CHECK="true" is set)
-    useLimitedUseAppCheckTokens: initStatus.appCheckEnabled,
+    useLimitedUseAppCheckTokens: Boolean(appCheckInstance),
   });
 
   return getGenerativeModel(ai, {
@@ -198,7 +216,7 @@ export const aiService = {
         model: AI_MODEL_NAME,
       };
     } catch (err) {
-      throw mapAiError(err);
+      throw logAndMapAiError(err);
     }
   },
 
@@ -251,7 +269,7 @@ export const aiService = {
 
       return parsed;
     } catch (err) {
-      throw mapAiError(err);
+      throw logAndMapAiError(err);
     }
   },
 };

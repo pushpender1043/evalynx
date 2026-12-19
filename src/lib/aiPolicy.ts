@@ -48,13 +48,16 @@ export interface AiGradingSuggestionResult {
 
 export type AiErrorCode =
   | 'not_configured'
+  | 'app_check'
+  | 'model_not_found'
   | 'quota'
   | 'cooldown'
   | 'network'
   | 'blocked'
   | 'invalid_output'
   | 'disabled'
-  | 'demo';
+  | 'demo'
+  | 'unknown';
 
 export class AiServiceError extends Error {
   code: AiErrorCode;
@@ -428,33 +431,71 @@ export function buildInjectionSafeGradingPrompt(input: AiGradingInput): string {
 }
 
 /**
- * Maps raw Firebase AI Logic / network errors into friendly messages without leaking keys or internals.
+ * Maps raw Firebase AI Logic / App Check / network errors into friendly messages
+ * without leaking keys or internal stack traces.
  */
 export function mapAiError(error: unknown): AiServiceError {
   if (error instanceof AiServiceError) return error;
 
+  const rawCode =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
   const rawMsg =
     error instanceof Error
       ? `${error.name} ${error.message}`
       : typeof error === 'string'
         ? error
         : '';
-  const lower = rawMsg.toLowerCase();
+  const lower = `${rawCode} ${rawMsg}`.toLowerCase();
+
+  if (
+    lower.includes('app-check') ||
+    lower.includes('appcheck') ||
+    lower.includes('app check') ||
+    lower.includes('no-app-check') ||
+    lower.includes('recaptcha') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('401')
+  ) {
+    return new AiServiceError(
+      'app_check',
+      'Security verification (App Check) failed or its token is missing. Verify reCAPTCHA Enterprise is configured for this domain and retry.'
+    );
+  }
 
   if (
     lower.includes('api-not-enabled') ||
+    lower.includes('service_disabled') ||
     lower.includes('not been used') ||
-    lower.includes('firebase ai') ||
-    lower.includes('ai-not-configured') ||
+    lower.includes('has not been enabled') ||
     lower.includes('service has not been enabled') ||
-    lower.includes('403') ||
-    lower.includes('permission_denied') ||
+    lower.includes('generative language api') ||
+    lower.includes('ai-not-configured') ||
     lower.includes('invalid-api-key') ||
+    lower.includes('permission_denied') ||
+    lower.includes('403') ||
     lower.includes('not configured')
   ) {
     return new AiServiceError(
       'not_configured',
-      'AI is not configured yet. Enable Firebase AI Logic (Gemini Developer API) in Firebase Console to use this feature.'
+      'The AI API is not enabled for this project yet. Enable Firebase AI Logic (Gemini Developer API) in Firebase Console.'
+    );
+  }
+
+  if (
+    lower.includes('model-not-found') ||
+    lower.includes('model_not_found') ||
+    lower.includes('not_found') ||
+    lower.includes('not found') ||
+    lower.includes('404') ||
+    lower.includes('unknown model') ||
+    lower.includes('unsupported model') ||
+    lower.includes('no longer available')
+  ) {
+    return new AiServiceError(
+      'model_not_found',
+      'The configured AI model was not found or is unavailable for this project. Check the model name and try again.'
     );
   }
 
@@ -462,11 +503,12 @@ export function mapAiError(error: unknown): AiServiceError {
     lower.includes('quota') ||
     lower.includes('resource_exhausted') ||
     lower.includes('429') ||
-    lower.includes('rate limit')
+    lower.includes('rate limit') ||
+    lower.includes('too many requests')
   ) {
     return new AiServiceError(
       'quota',
-      'AI request quota reached right now. Please wait a moment and try again.'
+      'AI quota exceeded. Please wait a moment and try again, or try again tomorrow.'
     );
   }
 
@@ -485,17 +527,22 @@ export function mapAiError(error: unknown): AiServiceError {
   if (
     lower.includes('network') ||
     lower.includes('failed to fetch') ||
+    lower.includes('fetch error') ||
     lower.includes('offline') ||
-    lower.includes('timeout')
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('err_network') ||
+    lower.includes('econn') ||
+    lower.includes('unavailable')
   ) {
     return new AiServiceError(
       'network',
-      'Network issue while contacting AI service. Check your connection and retry.'
+      'Network error while contacting the AI service. Check your connection and retry.'
     );
   }
 
   return new AiServiceError(
-    'not_configured',
-    'AI is not configured yet or temporarily unavailable. Please verify Firebase AI Logic setup and retry.'
+    'unknown',
+    'Unable to complete the AI request right now. Please try again in a moment.'
   );
 }

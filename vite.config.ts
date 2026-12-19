@@ -28,6 +28,27 @@ export default defineConfig(({mode}) => {
           }
         },
       },
+      {
+        name: 'wasm-mime-type',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const urlPath = (req.url || '').split('?')[0];
+            if (urlPath.endsWith('.wasm')) {
+              res.setHeader('Content-Type', 'application/wasm');
+            }
+            next();
+          });
+        },
+        configurePreviewServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const urlPath = (req.url || '').split('?')[0];
+            if (urlPath.endsWith('.wasm')) {
+              res.setHeader('Content-Type', 'application/wasm');
+            }
+            next();
+          });
+        },
+      },
     ],
     build: {
       sourcemap: false,

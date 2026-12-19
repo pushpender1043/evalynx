@@ -1,7 +1,7 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
   initializeAppCheck,
-  ReCaptchaV3Provider,
+  ReCaptchaEnterpriseProvider,
   type AppCheck,
 } from 'firebase/app-check';
 import { getAuth, type Auth } from 'firebase/auth';
@@ -41,6 +41,22 @@ let firebaseDb: Firestore | null = null;
 let firebaseStorage: FirebaseStorage | null = null;
 let firebaseAppCheck: AppCheck | null = null;
 
+export function ensureFirebaseAppCheck(): AppCheck | null {
+  if (firebaseAppCheck) return firebaseAppCheck;
+  if (
+    firebaseApp &&
+    typeof window !== 'undefined' &&
+    appCheckEnabledEnv &&
+    hasValidEnv(recaptchaSiteKey, 'your_recaptcha_site_key')
+  ) {
+    firebaseAppCheck = initializeAppCheck(firebaseApp, {
+      provider: new ReCaptchaEnterpriseProvider(recaptchaSiteKey!.trim()),
+      isTokenAutoRefreshEnabled: true,
+    });
+  }
+  return firebaseAppCheck;
+}
+
 if (isFirebaseConfigured) {
   firebaseApp = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
   firebaseAuth = getAuth(firebaseApp);
@@ -48,16 +64,7 @@ if (isFirebaseConfigured) {
   if (firebaseConfig.storageBucket) {
     firebaseStorage = getStorage(firebaseApp);
   }
-  if (
-    typeof window !== 'undefined' &&
-    appCheckEnabledEnv &&
-    hasValidEnv(recaptchaSiteKey, 'your_recaptcha_site_key')
-  ) {
-    firebaseAppCheck = initializeAppCheck(firebaseApp, {
-      provider: new ReCaptchaV3Provider(recaptchaSiteKey!.trim()),
-      isTokenAutoRefreshEnabled: true,
-    });
-  }
+  ensureFirebaseAppCheck();
 }
 
 export interface FirebaseEnvPresence {

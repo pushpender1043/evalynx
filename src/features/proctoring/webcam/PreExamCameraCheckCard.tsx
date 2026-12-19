@@ -43,17 +43,22 @@ export function PreExamCameraCheckCard({
       : 'Click "Enable & Check Camera" to verify lighting and face framing.'
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [detectorFailed, setDetectorFailed] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountedRef = useRef(false);
 
-  const releaseAll = () => {
+  const clearPollTimer = () => {
     if (pollRef.current !== null) {
       clearTimeout(pollRef.current);
       pollRef.current = null;
     }
+  };
+
+  const releaseAll = () => {
+    clearPollTimer();
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
@@ -103,58 +108,44 @@ export function PreExamCameraCheckCard({
     }
   }, [stream]);
 
-  const handleStartCheck = async () => {
-    if (isDemoMode) return;
-    setChecking(true);
+  const loadAndPollDetector = async (manualRetry: boolean) => {
+    clearPollTimer();
+    setDetectorFailed(false);
     setErrorMsg(null);
     setFaceDetected(false);
-    setStatusMessage('Requesting camera permission...');
-
-    const res = await requestCameraStream();
-    if (unmountedRef.current) {
-      stopCameraStream(res.stream);
-      return;
-    }
-
-    if (!res.stream) {
-      setChecking(false);
-      setErrorMsg(res.errorMessage || 'Unable to open camera.');
-      setStatusMessage(
-        required
-          ? 'Camera is required to start this exam.'
-          : 'You can continue without a camera; this will be noted as unavailable.'
-      );
-      onReadinessChange({
-        ready: !required,
-        unavailableOptional: !required,
-        reason: res.errorMessage || 'Camera unavailable',
-      });
-      return;
-    }
-
-    streamRef.current = res.stream;
-    setStream(res.stream);
     setStatusMessage('Loading on-device face detector...');
 
     let detector;
     try {
-      detector = await loadFaceDetector();
+      detector = await loadFaceDetector({ manualRetry });
       if (unmountedRef.current) {
         releaseAll();
         return;
       }
-    } catch {
+    } catch (err) {
+      if (unmountedRef.current) return;
+      const friendly =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not load the on-device face detector. Please retry.';
       setChecking(false);
-      setErrorMsg('Could not load the on-device face detector. Check your connection and retry.');
+      setDetectorFailed(true);
+      setErrorMsg(friendly);
+      setStatusMessage(
+        required
+          ? 'Face detector is required to start this exam.'
+          : 'You can continue without face detection; camera unavailable will be logged.'
+      );
       onReadinessChange({
         ready: !required,
         unavailableOptional: !required,
-        reason: 'Detector failed to load',
+        reason: 'Face detector failed to load',
       });
       return;
     }
 
     setChecking(false);
+    setDetectorFailed(false);
     setStatusMessage('Face the camera, good lighting, only you in frame.');
 
     const tick = () => {
@@ -184,6 +175,47 @@ export function PreExamCameraCheckCard({
     };
 
     pollRef.current = setTimeout(tick, 300);
+  };
+
+  const handleStartCheck = async () => {
+    if (isDemoMode) return;
+    setChecking(true);
+    setErrorMsg(null);
+    setDetectorFailed(false);
+    setFaceDetected(false);
+
+    if (streamRef.current && detectorFailed) {
+      await loadAndPollDetector(true);
+      return;
+    }
+
+    setStatusMessage('Requesting camera permission...');
+
+    const res = await requestCameraStream();
+    if (unmountedRef.current) {
+      stopCameraStream(res.stream);
+      return;
+    }
+
+    if (!res.stream) {
+      setChecking(false);
+      setErrorMsg(res.errorMessage || 'Unable to open camera.');
+      setStatusMessage(
+        required
+          ? 'Camera is required to start this exam.'
+          : 'You can continue without a camera; this will be noted as unavailable.'
+      );
+      onReadinessChange({
+        ready: !required,
+        unavailableOptional: !required,
+        reason: res.errorMessage || 'Camera unavailable',
+      });
+      return;
+    }
+
+    streamRef.current = res.stream;
+    setStream(res.stream);
+    await loadAndPollDetector(detectorFailed);
   };
 
   return (
@@ -284,7 +316,7 @@ export function PreExamCameraCheckCard({
                 }
                 onClick={() => void handleStartCheck()}
               >
-                {stream ? 'Re-check Camera' : 'Enable & Check Camera'}
+                {detectorFailed ? 'Retry' : stream ? 'Re-check Camera' : 'Enable & Check Camera'}
               </ClayButton>
             </div>
           )}

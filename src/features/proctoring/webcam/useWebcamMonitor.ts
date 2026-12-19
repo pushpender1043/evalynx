@@ -10,6 +10,7 @@ import {
   getWebcamThresholds,
   isFrameBlocked,
   MAX_SNAPSHOTS_PER_ATTEMPT,
+  resolveWebcamMode,
 } from '../../../lib/webcamPolicy';
 import { VIOLATION_LABELS } from '../../../lib/proctoring';
 import { attemptService } from '../../../services/attemptService';
@@ -366,6 +367,13 @@ export function useWebcamMonitor({
       } catch {
         setStatus('warn');
         setStatusLabel('Detector unavailable');
+        if (resolveWebcamMode(policyRef.current) === 'optional') {
+          void onViolationRef.current(
+            'camera_unavailable',
+            'low',
+            'Face detector failed to load for optional webcam'
+          );
+        }
         return;
       }
 

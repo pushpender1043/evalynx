@@ -5,8 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
+    "prebuild": "node scripts/copy-mediapipe-wasm.mjs",
     "build": "vite build",
     "preview": "vite preview",
+    "postinstall": "node scripts/copy-mediapipe-wasm.mjs",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

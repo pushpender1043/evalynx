@@ -39,16 +39,16 @@ Client-side web applications **cannot** stop:
 3. Create an `onDocumentUpdated("attempts/{attemptId}")` Cloud Function that triggers when `status` changes from `'in_progress'` to `'submitted'` or `'auto_submitted'`, reads `tests/{testId}/private/answerKey` via the Admin SDK, computes grades with `gradeAttempt`, and writes `attempts/{attemptId}` + `results/{attemptId}`.
 4. Remove the client-side `testService.getTestAnswerKey` call from `attemptService.submitAttempt` and deploy only the hardened rules from `docs/FIRESTORE_RULES.md`.
 
-## 5. Enabling Firebase App Check (reCAPTCHA v3)
+## 5. Enabling Firebase App Check (reCAPTCHA Enterprise / Fraud Defense)
 
-Firebase App Check is pre-wired in `src/services/firebase.ts` and **disabled by default**. To enable it:
+Firebase App Check is pre-wired in `src/services/firebase.ts` using **`ReCaptchaEnterpriseProvider`** (Enterprise / Fraud Defense) with `isTokenAutoRefreshEnabled: true`, initialized before any Firebase AI call, and **disabled by default**. To enable it:
 
-1. Create a **reCAPTCHA v3** site key at [Google reCAPTCHA Admin](https://www.google.com/recaptcha/admin) and add your production domain(s).
-2. In **Firebase Console → Build → App Check → Apps**, register your Web app using **reCAPTCHA v3** and paste the **secret key** into Firebase Console.
+1. Create a **reCAPTCHA Enterprise (Fraud Defense)** score-based site key in Google Cloud / Firebase Console and add your production domain(s).
+2. In **Firebase Console → Build → App Check → Apps**, register your Web app using the **reCAPTCHA Enterprise** provider with that site key.
 3. Add the **site key** (public) to your hosting environment variables:
    - `VITE_ENABLE_APP_CHECK="true"`
-   - `VITE_RECAPTCHA_SITE_KEY="<your-recaptcha-v3-site-key>"`
-4. Rebuild and deploy the app, verify legitimate requests appear in **App Check → Metrics**, and only then click **Enforce** for Cloud Firestore and Firebase Storage.
+   - `VITE_RECAPTCHA_SITE_KEY="<your-recaptcha-enterprise-site-key>"`
+4. Rebuild and deploy the app, verify legitimate requests appear in **App Check → Metrics**, and only then click **Enforce** for Cloud Firestore, Firebase Storage, and Firebase AI Logic.
 
 ## 6. On-Device Webcam Privacy Statement (Day 4A)
 
