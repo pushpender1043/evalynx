@@ -104,3 +104,13 @@ test('buildAutoSubmitLimitReason includes limit and triggering event', () => {
   assert.match(msg, /3 of 3/);
   assert.match(msg, /Switched browser tab/);
 });
+
+test('connection_gap is low severity and does not consume auto-submit strikes', () => {
+  const gapRes = computeIntegrityMetrics([{ type: 'connection_gap' }]);
+  assert.equal(gapRes.integrityScore, 96);
+  assert.equal(gapRes.riskLevel, 'low');
+
+  const multiRes = computeIntegrityMetrics([{ type: 'multi_session' }, { type: 'tab_switch' }]);
+  assert.equal(multiRes.integrityScore, 48);
+  assert.equal(multiRes.riskLevel, 'high');
+});

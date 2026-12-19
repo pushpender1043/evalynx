@@ -9,8 +9,8 @@ export const STORAGE_KEYS = {
 export const PROFESSOR_NAV_TABS = [
   { id: 'dashboard', label: 'Dashboard', path: '/professor/dashboard' },
   { id: 'tests', label: 'Tests', path: '/professor/tests' },
+  { id: 'question-bank', label: 'Question Bank', path: '/professor/question-bank' },
   { id: 'analytics', label: 'Analytics', path: '/professor/analytics' },
-  { id: 'settings', label: 'Settings', path: '/professor/settings' },
 ] as const;
 
 export const STUDENT_NAV_TABS = [

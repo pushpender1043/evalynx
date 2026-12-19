@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   Bookmark,
@@ -10,6 +10,7 @@ import {
   Cloud,
   Eraser,
   Maximize2,
+  MonitorX,
   Moon,
   Send,
   ShieldAlert,
@@ -20,13 +21,27 @@ import { useThemeStore } from '../../../store/themeStore';
 import { useUIStore } from '../../../store/uiStore';
 import { attemptService } from '../../../services/attemptService';
 import {
-  computeRemainingSeconds,
-  formatTimerSeconds,
-  hasAnswerContent,
-} from '../../../lib/grading';
+  computeServerAnchoredRemainingSeconds,
+  CONNECTION_GAP_THRESHOLD_MS,
+  createRateLimitedSaver,
+  detectHeartbeatGap,
+  generateSessionId,
+  HEARTBEAT_INTERVAL_MS,
+  type RateLimitedSaver,
+} from '../../../lib/examSecurity';
+import { formatTimerSeconds, hasAnswerContent } from '../../../lib/grading';
+import { resolveWebcamMode } from '../../../lib/webcamPolicy';
 import { mapFirebaseError } from '../../../lib/firebaseErrors';
 import { cn } from '../../../lib/utils';
-import type { AttemptAnswer, PublicQuestion, TestAttempt, TestItem } from '../../../types';
+import { isDemoModeActive } from '../../demo';
+import type {
+  AttemptAnswer,
+  PublicQuestion,
+  TestAttempt,
+  TestItem,
+  ViolationSeverity,
+  ViolationType,
+} from '../../../types';
 import {
   ClayBadge,
   ClayButton,
@@ -38,7 +53,18 @@ import {
   ProgressBar,
   ToastContainer,
 } from '../../../components/ui';
-import { ProctoringWarningModal, useProctoringMonitor } from '../../proctoring';
+import {
+  ExamWatermark,
+  FocusBlurOverlay,
+  ProctoringWarningModal,
+  useProctoringMonitor,
+} from '../../proctoring';
+
+const WebcamMonitorOverlay = lazy(() =>
+  import('../../proctoring/webcam/WebcamMonitorOverlay').then((m) => ({
+    default: m.WebcamMonitorOverlay,
+  }))
+);
 
 const QUESTION_TYPE_LABELS: Record<PublicQuestion['type'], string> = {
   mcq: 'Single Choice',
@@ -55,6 +81,8 @@ export function StudentAttemptView() {
   const toggleTheme = useThemeStore((s) => s.toggleTheme);
   const pushToast = useUIStore((s) => s.pushToast);
   const navigate = useNavigate();
+  const location = useLocation();
+  const loggedCameraUnavailableRef = useRef(false);
 
   const [attempt, setAttempt] = useState<TestAttempt | null>(null);
   const [test, setTest] = useState<TestItem | null>(null);
@@ -69,11 +97,15 @@ export function StudentAttemptView() {
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved');
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [sessionLocked, setSessionLocked] = useState(false);
 
+  const sessionIdRef = useRef<string>(generateSessionId());
+  const sessionLockedRef = useRef(false);
+  const lastHeartbeatLocalRef = useRef<number>(Date.now());
   const serverOffsetRef = useRef(0);
   const hydratedRef = useRef(false);
   const submittingRef = useRef(false);
-  const saveTimerRef = useRef<number | null>(null);
+  const rateLimitedSaverRef = useRef<RateLimitedSaver | null>(null);
   const latestAnswersRef = useRef<Record<string, AttemptAnswer>>({});
   const latestFlaggedRef = useRef<string[]>([]);
 
@@ -83,19 +115,35 @@ export function StudentAttemptView() {
   }, [answers, flaggedIds]);
 
   const clearReloadGuardRef = useRef<() => void>(() => {});
+  const logSecurityEventRef = useRef<
+    (
+      type: ViolationType,
+      details?: string,
+      meta?: { severity?: ViolationSeverity; snapshotId?: string }
+    ) => Promise<void>
+  >(async () => {});
+
+  const lockThisSession = useCallback(
+    (details: string) => {
+      if (sessionLockedRef.current || submittingRef.current) return;
+      sessionLockedRef.current = true;
+      setSessionLocked(true);
+      rateLimitedSaverRef.current?.cancel();
+      clearReloadGuardRef.current();
+      void logSecurityEventRef.current('multi_session', details);
+    },
+    []
+  );
 
   const executeSubmit = useCallback(
     async (autoSubmitted: boolean, autoSubmitReason?: string) => {
-      if (!attemptId || submittingRef.current) return;
+      if (!attemptId || submittingRef.current || sessionLockedRef.current) return;
       submittingRef.current = true;
       setSubmitting(true);
       setSubmitModalOpen(false);
       clearReloadGuardRef.current();
 
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
+      rateLimitedSaverRef.current?.cancel();
 
       try {
         await attemptService.submitAttempt({
@@ -146,11 +194,13 @@ export function StudentAttemptView() {
   );
 
   const proctoring = useProctoringMonitor({
-    enabled: Boolean(test?.proctoring.enabled && attempt?.status === 'in_progress'),
+    enabled: Boolean(
+      test?.proctoring.enabled && attempt?.status === 'in_progress' && !sessionLocked
+    ),
     policy: defaultProctoringPolicy,
     attempt,
     currentQuestionNumber: currentIndex + 1,
-    isSubmitting: submitting,
+    isSubmitting: submitting || sessionLocked,
     onAutoSubmitLimit: (reason) => {
       void executeSubmit(true, reason);
     },
@@ -159,6 +209,33 @@ export function StudentAttemptView() {
   useEffect(() => {
     clearReloadGuardRef.current = proctoring.clearReloadGuard;
   }, [proctoring.clearReloadGuard]);
+
+  useEffect(() => {
+    logSecurityEventRef.current = proctoring.logSecurityEvent;
+  }, [proctoring.logSecurityEvent]);
+
+  // Log optional camera unavailability once if arriving from JoinTestView fallback
+  useEffect(() => {
+    const state = location.state as {
+      cameraUnavailableOptional?: boolean;
+      cameraReason?: string;
+    } | null;
+    if (
+      !state?.cameraUnavailableOptional ||
+      loggedCameraUnavailableRef.current ||
+      !attempt ||
+      attempt.status !== 'in_progress' ||
+      isDemoModeActive()
+    ) {
+      return;
+    }
+    loggedCameraUnavailableRef.current = true;
+    void logSecurityEventRef.current(
+      'camera_unavailable',
+      state.cameraReason || 'Optional webcam was unavailable when starting the exam',
+      { severity: 'low' }
+    );
+  }, [location.state, attempt]);
 
   // Initial session hydration from Firestore server time
   useEffect(() => {
@@ -193,16 +270,35 @@ export function StudentAttemptView() {
         latestAnswersRef.current = session.attempt.answers ?? {};
         latestFlaggedRef.current = session.attempt.flaggedQuestionIds ?? [];
 
-        const initialRemaining = computeRemainingSeconds(
-          session.attempt.startedAtMs,
-          session.attempt.durationMinutes,
+        const endsAtMs =
+          session.attempt.endsAtMs ??
+          session.attempt.startedAtMs + session.attempt.durationMinutes * 60_000;
+        const initialRemaining = computeServerAnchoredRemainingSeconds(
+          endsAtMs,
           Date.now() + session.serverOffsetMs
         );
         setRemainingSeconds(initialRemaining);
         setLoading(false);
 
+        // Claim this tab as the active session & check for a prior connection gap
+        const priorGap = detectHeartbeatGap(
+          session.attempt.lastSeenMs,
+          Date.now() + session.serverOffsetMs,
+          CONNECTION_GAP_THRESHOLD_MS
+        );
+        void attemptService
+          .claimAttemptSession(session.attempt.id, sessionIdRef.current)
+          .catch(() => {});
+
         window.setTimeout(() => {
           hydratedRef.current = true;
+          lastHeartbeatLocalRef.current = Date.now();
+          if (priorGap.isGap) {
+            void logSecurityEventRef.current(
+              'connection_gap',
+              `Resumed after a ${priorGap.gapSeconds}s heartbeat gap`
+            );
+          }
         }, 0);
 
         if (initialRemaining <= 0) {
@@ -220,55 +316,125 @@ export function StudentAttemptView() {
     };
   }, [attemptId, user, navigate, executeSubmit]);
 
-  // Countdown tick anchored to server offset
+  // Single-active-session enforcement via BroadcastChannel (same browser) + Firestore listener (cross-device)
   useEffect(() => {
-    if (!attempt || attempt.status !== 'in_progress') return;
+    if (!attempt || attempt.status !== 'in_progress' || sessionLocked) return;
+
+    const mySessionId = sessionIdRef.current;
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        channel = new BroadcastChannel(`evalynx_attempt_${attempt.id}`);
+        channel.postMessage({ type: 'session_claim', sessionId: mySessionId, ts: Date.now() });
+        channel.onmessage = (event) => {
+          const data = event.data as { type?: string; sessionId?: string } | undefined;
+          if (data?.type === 'session_claim' && data.sessionId && data.sessionId !== mySessionId) {
+            lockThisSession('Another browser tab opened this exam attempt');
+          }
+        };
+      }
+    } catch {
+      // BroadcastChannel unavailable
+    }
+
+    const unsubscribe = attemptService.subscribeAttemptSession(attempt.id, (info) => {
+      if (info.status && info.status !== 'in_progress' && !submittingRef.current) {
+        navigate(`/student/results/${attempt.id}`, { replace: true });
+        return;
+      }
+      if (info.sessionId && info.sessionId !== mySessionId && hydratedRef.current) {
+        lockThisSession('A newer tab or device took over this exam session');
+      }
+    });
+
+    const heartbeatTimer = window.setInterval(() => {
+      if (sessionLockedRef.current || submittingRef.current) return;
+      const now = Date.now();
+      const localGap = detectHeartbeatGap(
+        lastHeartbeatLocalRef.current,
+        now,
+        CONNECTION_GAP_THRESHOLD_MS
+      );
+      lastHeartbeatLocalRef.current = now;
+      if (localGap.isGap) {
+        void logSecurityEventRef.current(
+          'connection_gap',
+          `Detected ${localGap.gapSeconds}s pause between heartbeats`
+        );
+      }
+
+      void attemptService
+        .sendAttemptHeartbeat(attempt.id, mySessionId)
+        .then((res) => {
+          if (res.superseded) {
+            lockThisSession('A newer device or tab took over this exam session');
+          }
+        })
+        .catch(() => {});
+    }, HEARTBEAT_INTERVAL_MS);
+
+    return () => {
+      unsubscribe();
+      window.clearInterval(heartbeatTimer);
+      channel?.close();
+    };
+  }, [attempt, sessionLocked, lockThisSession, navigate]);
+
+  // Countdown tick (display-only, derived from server-anchored endsAt + server offset)
+  useEffect(() => {
+    if (!attempt || attempt.status !== 'in_progress' || sessionLocked) return;
+
+    const endsAtMs =
+      attempt.endsAtMs ?? attempt.startedAtMs + attempt.durationMinutes * 60_000;
 
     const tick = () => {
-      const rem = computeRemainingSeconds(
-        attempt.startedAtMs,
-        attempt.durationMinutes,
+      const rem = computeServerAnchoredRemainingSeconds(
+        endsAtMs,
         Date.now() + serverOffsetRef.current
       );
       setRemainingSeconds(rem);
-      if (rem <= 0 && !submittingRef.current) {
+      if (rem <= 0 && !submittingRef.current && !sessionLockedRef.current) {
         void executeSubmit(true);
       }
     };
 
     const intervalId = window.setInterval(tick, 1000);
     return () => window.clearInterval(intervalId);
-  }, [attempt, executeSubmit]);
+  }, [attempt, sessionLocked, executeSubmit]);
 
-  // Debounced auto-save to Firestore whenever answers or review flags change
+  // Initialize rate-limited saver (debounce 800ms, max 1 write/sec)
   useEffect(() => {
-    if (!hydratedRef.current || !attemptId || submittingRef.current) return;
-
-    setSaveState('saving');
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-    }
-
-    saveTimerRef.current = window.setTimeout(() => {
-      if (submittingRef.current) return;
-      void attemptService
-        .saveAttemptProgress(attemptId, {
-          answers: latestAnswersRef.current,
-          flaggedQuestionIds: latestFlaggedRef.current,
-        })
-        .then(() => {
+    if (!attemptId) return;
+    const saver = createRateLimitedSaver({
+      debounceMs: 800,
+      minIntervalMs: 1_000,
+      save: async () => {
+        if (submittingRef.current || sessionLockedRef.current) return;
+        try {
+          await attemptService.saveAttemptProgress(attemptId, {
+            answers: latestAnswersRef.current,
+            flaggedQuestionIds: latestFlaggedRef.current,
+          });
           setSaveState('saved');
-        })
-        .catch(() => {
+        } catch {
           setSaveState('error');
-        });
-    }, 800);
-
+        }
+      },
+    });
+    rateLimitedSaverRef.current = saver;
     return () => {
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
-      }
+      saver.cancel();
+      rateLimitedSaverRef.current = null;
     };
+  }, [attemptId]);
+
+  // Trigger rate-limited save whenever answers or review flags change
+  useEffect(() => {
+    if (!hydratedRef.current || !attemptId || submittingRef.current || sessionLockedRef.current) {
+      return;
+    }
+    setSaveState('saving');
+    rateLimitedSaverRef.current?.schedule();
   }, [answers, flaggedIds, attemptId]);
 
   const currentQuestion = questions[currentIndex] ?? null;
@@ -370,14 +536,58 @@ export function StudentAttemptView() {
     );
   }
 
+  if (sessionLocked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] p-6">
+        <ClayCard className="w-full max-w-md space-y-4 text-center" data-testid="session-locked-card">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--semantic-coral-soft)] text-[var(--semantic-coral-text)]">
+            <MonitorX className="h-7 w-7" aria-hidden="true" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-extrabold text-[var(--text-primary)]">
+              This exam is open elsewhere
+            </h1>
+            <p className="text-sm text-[var(--text-secondary)]">
+              A newer browser tab or device took over this attempt, so this window has been locked
+              and the event was logged for your professor.
+            </p>
+          </div>
+          <ClayButton
+            variant="secondary"
+            className="w-full"
+            onClick={() => navigate('/student/dashboard')}
+          >
+            Back to Dashboard
+          </ClayButton>
+        </ClayCard>
+        <ToastContainer />
+      </div>
+    );
+  }
+
   const isCriticalTime = remainingSeconds !== null && remainingSeconds <= 60;
   const isWarningTime =
     remainingSeconds !== null && remainingSeconds > 60 && remainingSeconds <= 300;
   const isCurrentFlagged = currentQuestion ? flaggedIds.includes(currentQuestion.id) : false;
   const currentAnswer = currentQuestion ? answers[currentQuestion.id] : undefined;
+  const watermarkEnabled = Boolean(
+    test.proctoring.enabled &&
+      (test.proctoring.preset === 'strict' || test.proctoring.watermarkEnabled)
+  );
+  const blurOverlayEnabled = Boolean(
+    test.proctoring.enabled && (test.proctoring.blurOnWindowBlur ?? true)
+  );
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] transition-colors duration-200">
+    <div className="relative min-h-screen bg-[var(--bg-canvas)] transition-colors duration-200">
+      {watermarkEnabled && (
+        <ExamWatermark
+          studentName={attempt.studentName || user?.name || 'Student'}
+          studentEmail={attempt.studentEmail || user?.email || ''}
+          attemptId={attempt.id}
+        />
+      )}
+      <FocusBlurOverlay visible={blurOverlayEnabled && proctoring.isWindowBlurred && !submitting} />
       {/* Distraction-Free Top Bar */}
       <header className="sticky top-0 z-30 bg-[var(--bg-canvas)]/90 px-4 py-3 backdrop-blur-md">
         <div className="clay-card mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
@@ -922,6 +1132,26 @@ export function StudentAttemptView() {
         onContinue={proctoring.dismissWarning}
         onReenterFullscreen={proctoring.requestFullscreen}
       />
+
+      {test.proctoring.enabled &&
+        resolveWebcamMode(test.proctoring) !== 'off' &&
+        !isDemoModeActive() &&
+        !submitting &&
+        !sessionLocked &&
+        attempt.status === 'in_progress' && (
+          <Suspense fallback={null}>
+            <WebcamMonitorOverlay
+              enabled
+              policy={test.proctoring}
+              attempt={attempt}
+              currentQuestionNumber={currentIndex + 1}
+              isSubmitting={submitting || sessionLocked}
+              onViolation={(type, severity, details, snapshotId) =>
+                logSecurityEventRef.current(type, details, { severity, snapshotId })
+              }
+            />
+          </Suspense>
+        )}
 
       <ToastContainer />
     </div>

@@ -115,6 +115,9 @@ export function PreTestChecklistCard({
             <p className="text-[var(--text-secondary)]">
               Reloading the page mid-test is logged, though your timer and saved answers remain
               protected.
+              {policy.watermarkEnabled || policy.preset === 'strict'
+                ? ' A faint personal watermark is displayed across the exam screen.'
+                : ''}
             </p>
           </div>
         </div>

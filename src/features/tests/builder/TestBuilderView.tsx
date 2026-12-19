@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Check,
   CheckCircle2,
   Copy,
@@ -45,6 +46,7 @@ import {
   CreateTestIllustration,
   EmptyTestsIllustration,
 } from '../../../components/illustrations';
+import { ImportFromBankModal } from '../../questionBank';
 import { QuestionEditorCard } from './QuestionEditorCard';
 import { BasicInfoStep, ReviewPublishStep, SettingsStep } from './TestBuilderSteps';
 
@@ -99,11 +101,18 @@ function createDefaultSettings(): TestSettings {
 function createDefaultProctoring(): ProctoringPolicy {
   return {
     enabled: false,
+    preset: 'standard',
     fullscreenRequired: true,
     maxTabSwitches: 3,
     blockCopyPaste: true,
     webcamEnabled: false,
+    webcamMode: 'off',
+    saveSnapshots: true,
+    webcamSensitivity: 'normal',
+    snapshotRetentionDays: 30,
     autoSubmitOnLimit: true,
+    watermarkEnabled: false,
+    blurOnWindowBlur: true,
   };
 }
 
@@ -148,6 +157,7 @@ export function TestBuilderView() {
   } | null>(null);
   const [copiedSuccessField, setCopiedSuccessField] = useState<'code' | 'link' | null>(null);
 
+  const [bankPickerOpen, setBankPickerOpen] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   // Load existing test when editing `/professor/tests/:id/edit`
@@ -732,6 +742,14 @@ export function TestBuilderView() {
                 Import CSV
               </ClayButton>
               <ClayButton
+                variant="secondary"
+                size="sm"
+                onClick={() => setBankPickerOpen(true)}
+                leftIcon={<BookOpen className="h-3.5 w-3.5" />}
+              >
+                From Bank
+              </ClayButton>
+              <ClayButton
                 variant="primary"
                 size="sm"
                 onClick={handleAddQuestion}
@@ -892,6 +910,25 @@ export function TestBuilderView() {
           </ClayButton>
         )}
       </div>
+
+      {/* Question Bank Import Picker Modal */}
+      {user && (
+        <ImportFromBankModal
+          open={bankPickerOpen}
+          onClose={() => setBankPickerOpen(false)}
+          ownerId={user.uid}
+          startingOrder={questions.length}
+          onImport={(imported) => {
+            setQuestions((prev) => [...prev, ...imported]);
+            markDirty();
+            pushToast({
+              title: `Imported ${imported.length} question${imported.length === 1 ? '' : 's'}`,
+              description: 'Cloned from your Question Bank with fresh IDs.',
+              tone: 'success',
+            });
+          }}
+        />
+      )}
 
       {/* Delete Question Confirmation Modal */}
       <Modal

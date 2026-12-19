@@ -159,14 +159,41 @@ export function mapTestDoc(id: string, data: Record<string, unknown>): TestItem 
     settings,
     proctoring: {
       enabled: Boolean(proctoringRaw.enabled ?? false),
+      preset: proctoringRaw.preset === 'strict' ? 'strict' : 'standard',
       fullscreenRequired: Boolean(proctoringRaw.fullscreenRequired ?? true),
       maxTabSwitches:
         typeof proctoringRaw.maxTabSwitches === 'number' && proctoringRaw.maxTabSwitches >= 1
           ? proctoringRaw.maxTabSwitches
           : 3,
       blockCopyPaste: Boolean(proctoringRaw.blockCopyPaste ?? true),
-      webcamEnabled: Boolean(proctoringRaw.webcamEnabled ?? false),
+      webcamEnabled: Boolean(
+        proctoringRaw.webcamEnabled ??
+          (proctoringRaw.webcamMode === 'optional' || proctoringRaw.webcamMode === 'required')
+      ),
+      webcamMode:
+        proctoringRaw.webcamMode === 'required' ||
+        proctoringRaw.webcamMode === 'optional' ||
+        proctoringRaw.webcamMode === 'off'
+          ? proctoringRaw.webcamMode
+          : proctoringRaw.webcamEnabled
+            ? 'optional'
+            : 'off',
+      saveSnapshots: Boolean(proctoringRaw.saveSnapshots ?? true),
+      webcamSensitivity:
+        proctoringRaw.webcamSensitivity === 'relaxed' ||
+        proctoringRaw.webcamSensitivity === 'strict'
+          ? proctoringRaw.webcamSensitivity
+          : 'normal',
+      snapshotRetentionDays:
+        typeof proctoringRaw.snapshotRetentionDays === 'number' &&
+        proctoringRaw.snapshotRetentionDays >= 1
+          ? proctoringRaw.snapshotRetentionDays
+          : 30,
       autoSubmitOnLimit: Boolean(proctoringRaw.autoSubmitOnLimit ?? true),
+      watermarkEnabled: Boolean(
+        proctoringRaw.watermarkEnabled ?? proctoringRaw.preset === 'strict'
+      ),
+      blurOnWindowBlur: Boolean(proctoringRaw.blurOnWindowBlur ?? true),
     },
     createdAt: data.createdAt ? toIsoString(data.createdAt) : undefined,
     updatedAt: data.updatedAt ? toIsoString(data.updatedAt) : undefined,

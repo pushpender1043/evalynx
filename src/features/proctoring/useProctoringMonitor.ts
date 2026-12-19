@@ -3,6 +3,7 @@ import {
   buildAutoSubmitLimitReason,
   checkBlockedProctoringShortcut,
   computeIntegrityMetrics,
+  isStrikeCountableViolation,
   VIOLATION_LABELS,
 } from '../../lib/proctoring';
 import { attemptService } from '../../services/attemptService';
@@ -10,6 +11,7 @@ import type {
   ProctoringPolicy,
   RiskLevel,
   TestAttempt,
+  ViolationSeverity,
   ViolationType,
 } from '../../types';
 
@@ -37,11 +39,17 @@ export interface ProctoringMonitorState {
   integrityScore: number;
   riskLevel: RiskLevel;
   isFullscreen: boolean;
+  isWindowBlurred: boolean;
   activeWarning: ActiveProctoringWarning | null;
   autoSubmittingReason: string | null;
   dismissWarning: () => void;
   requestFullscreen: () => Promise<boolean>;
   clearReloadGuard: () => void;
+  logSecurityEvent: (
+    type: ViolationType,
+    details?: string,
+    meta?: { severity?: ViolationSeverity; snapshotId?: string }
+  ) => Promise<void>;
 }
 
 const SESSION_KEY_PREFIX = 'evalynx_active_proctored_attempt_';
@@ -61,6 +69,9 @@ export function useProctoringMonitor({
   const [riskLevel, setRiskLevel] = useState<RiskLevel>(attempt?.riskLevel ?? 'low');
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
     typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
+  );
+  const [isWindowBlurred, setIsWindowBlurred] = useState<boolean>(
+    typeof document !== 'undefined' ? document.hidden : false
   );
   const [activeWarning, setActiveWarning] = useState<ActiveProctoringWarning | null>(null);
   const [autoSubmittingReason, setAutoSubmittingReason] = useState<string | null>(null);
@@ -144,9 +155,7 @@ export function useProctoringMonitor({
       }
       lastEventAtRef.current[type] = now;
 
-      const nextStrike = strikeCountRef.current + 1;
-      strikeCountRef.current = nextStrike;
-
+      const isCountable = isStrikeCountableViolation(type);
       const nextTypes = [...recordedTypesRef.current, type];
       recordedTypesRef.current = nextTypes;
 
@@ -155,9 +164,31 @@ export function useProctoringMonitor({
       const label = VIOLATION_LABELS[type];
       const limit = Math.max(1, currentPolicy.maxTabSwitches || 3);
 
-      setViolationCount(nextStrike);
       setIntegrityScore(metrics.integrityScore);
       setRiskLevel(metrics.riskLevel);
+
+      if (!isCountable) {
+        void attemptService
+          .logViolation({
+            attemptId: currentAttempt.id,
+            testId: currentAttempt.testId,
+            testTitle: currentAttempt.testTitle,
+            studentId: currentAttempt.studentId,
+            studentName: currentAttempt.studentName,
+            professorId: currentAttempt.professorId,
+            type,
+            details,
+            questionNumber: qNum,
+            strikeNumber: strikeCountRef.current,
+            allViolationTypesSoFar: nextTypes,
+          })
+          .catch(() => {});
+        return;
+      }
+
+      const nextStrike = strikeCountRef.current + 1;
+      strikeCountRef.current = nextStrike;
+      setViolationCount(nextStrike);
 
       const reachedLimit = currentPolicy.autoSubmitOnLimit && nextStrike >= limit;
 
@@ -222,6 +253,48 @@ export function useProctoringMonitor({
     [enabled, clearReloadGuard]
   );
 
+  const logSecurityEvent = useCallback(
+    async (
+      type: ViolationType,
+      details?: string,
+      meta?: { severity?: ViolationSeverity; snapshotId?: string }
+    ) => {
+      const currentAttempt = attemptRef.current;
+      if (!currentAttempt || currentAttempt.status !== 'in_progress') return;
+      const now = Date.now();
+      const lastForType = lastEventAtRef.current[type] ?? 0;
+      if (now - lastForType < 1000) return;
+      lastEventAtRef.current[type] = now;
+
+      const nextTypes = [...recordedTypesRef.current, type];
+      recordedTypesRef.current = nextTypes;
+      const metrics = computeIntegrityMetrics(nextTypes.map((t) => ({ type: t })));
+      const qNum = Math.max(1, questionNumberRef.current);
+
+      setIntegrityScore(metrics.integrityScore);
+      setRiskLevel(metrics.riskLevel);
+
+      await attemptService
+        .logViolation({
+          attemptId: currentAttempt.id,
+          testId: currentAttempt.testId,
+          testTitle: currentAttempt.testTitle,
+          studentId: currentAttempt.studentId,
+          studentName: currentAttempt.studentName,
+          professorId: currentAttempt.professorId,
+          type,
+          severity: meta?.severity,
+          details,
+          questionNumber: qNum,
+          strikeNumber: strikeCountRef.current,
+          snapshotId: meta?.snapshotId,
+          allViolationTypesSoFar: nextTypes,
+        })
+        .catch(() => {});
+    },
+    []
+  );
+
   // Hydrate existing violation count & types from Firestore on mount + detect mid-test reload
   useEffect(() => {
     if (!enabled || !attempt || attempt.status !== 'in_progress') return;
@@ -283,15 +356,25 @@ export function useProctoringMonitor({
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
+        setIsWindowBlurred(true);
         lastTabSwitchAtRef.current = Date.now();
         void recordViolation('tab_switch', 'Assessment tab became hidden');
+      } else if (document.hasFocus()) {
+        setIsWindowBlurred(false);
       }
     };
 
     const handleWindowBlur = () => {
+      setIsWindowBlurred(true);
       // Avoid double-counting when a tab switch fires both visibilitychange and blur
       if (Date.now() - lastTabSwitchAtRef.current < 700) return;
       void recordViolation('window_blur', 'Browser window lost focus');
+    };
+
+    const handleWindowFocus = () => {
+      if (!document.hidden) {
+        setIsWindowBlurred(false);
+      }
     };
 
     const handleFullscreenChange = () => {
@@ -360,6 +443,7 @@ export function useProctoringMonitor({
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('copy', handleCopy, true);
     document.addEventListener('paste', handlePaste, true);
@@ -371,6 +455,7 @@ export function useProctoringMonitor({
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('focus', handleWindowFocus);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
       document.removeEventListener('copy', handleCopy, true);
       document.removeEventListener('paste', handlePaste, true);
@@ -391,10 +476,12 @@ export function useProctoringMonitor({
     integrityScore,
     riskLevel,
     isFullscreen,
+    isWindowBlurred,
     activeWarning,
     autoSubmittingReason,
     dismissWarning,
     requestFullscreen,
     clearReloadGuard,
+    logSecurityEvent,
   };
 }

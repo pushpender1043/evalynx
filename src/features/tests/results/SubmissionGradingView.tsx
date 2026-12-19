@@ -9,6 +9,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  AttemptSnapshot,
   AttemptViolation,
   PublicQuestion,
   QuestionAnswerKeyEntry,
@@ -37,6 +38,7 @@ export function SubmissionGradingView() {
   const [questions, setQuestions] = useState<PublicQuestion[]>([]);
   const [answerKey, setAnswerKey] = useState<Record<string, QuestionAnswerKeyEntry>>({});
   const [violations, setViolations] = useState<AttemptViolation[]>([]);
+  const [snapshots, setSnapshots] = useState<AttemptSnapshot[]>([]);
 
   // Manual grades map: questionId -> { marksAwarded, feedback }
   const [manualEdits, setManualEdits] = useState<
@@ -52,14 +54,16 @@ export function SubmissionGradingView() {
     void Promise.all([
       attemptService.loadResultDetail(attemptId, 'professor'),
       attemptService.listAttemptViolations(attemptId),
+      attemptService.listAttemptSnapshots(attemptId),
     ])
-      .then(([res, loggedViolations]) => {
+      .then(([res, loggedViolations, loggedSnapshots]) => {
         if (!active) return;
         setAttempt(res.attempt);
         setTest(res.test);
         setQuestions(res.questions);
         setAnswerKey(res.answerKey ?? {});
         setViolations(loggedViolations);
+        setSnapshots(loggedSnapshots);
 
         const initialEdits: Record<string, { marksAwarded: string; feedback: string }> = {};
         res.questions.forEach((q) => {
@@ -265,6 +269,7 @@ export function SubmissionGradingView() {
       <ViolationTimelineCard
         attempt={attempt}
         violations={violations}
+        snapshots={snapshots}
         isReadOnlyDemo={isDemoModeActive()}
         onSaveReview={handleSaveIntegrityReview}
       />

@@ -46,6 +46,9 @@ const StudentAnalyticsPage = lazy(() =>
 const IllustrationShowcasePage = lazy(() =>
   import('../pages/IllustrationShowcasePage').then((m) => ({ default: m.IllustrationShowcasePage }))
 );
+const QuestionBankPage = lazy(() =>
+  import('../pages/QuestionBankPage').then((m) => ({ default: m.QuestionBankPage }))
+);
 
 function RootRedirect() {
   const user = useAuthStore((s) => s.user);
@@ -160,6 +163,16 @@ export function AppRoutes() {
             <ProtectedRoute>
               <RoleRoute allowedRoles={['professor']}>
                 <ProfessorAnalyticsPage />
+              </RoleRoute>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/professor/question-bank"
+          element={
+            <ProtectedRoute>
+              <RoleRoute allowedRoles={['professor']}>
+                <QuestionBankPage />
               </RoleRoute>
             </ProtectedRoute>
           }

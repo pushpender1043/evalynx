@@ -10,6 +10,14 @@ export const VIOLATION_LABELS: Record<ViolationType, string> = {
   right_click: 'Right-click menu blocked',
   shortcut_blocked: 'Restricted shortcut blocked',
   page_reload: 'Page reload attempted',
+  multi_session: 'Opened in another tab/device',
+  connection_gap: 'Connection heartbeat gap',
+  no_face: 'Suspected no face in frame',
+  multiple_faces: 'Suspected multiple faces detected',
+  looking_away: 'Suspected looking away',
+  camera_blocked: 'Camera view blocked or dark',
+  camera_lost: 'Camera disconnected',
+  camera_unavailable: 'Camera unavailable',
 };
 
 export const VIOLATION_PENALTIES: Record<ViolationType, number> = {
@@ -17,12 +25,29 @@ export const VIOLATION_PENALTIES: Record<ViolationType, number> = {
   window_blur: 15,
   fullscreen_exit: 20,
   page_reload: 25,
+  multi_session: 30,
+  multiple_faces: 28,
+  camera_blocked: 18,
+  camera_lost: 18,
   copy: 12,
   paste: 15,
   cut: 12,
   shortcut_blocked: 12,
+  looking_away: 8,
   right_click: 8,
+  no_face: 6,
+  connection_gap: 4,
+  camera_unavailable: 0,
 };
+
+export const LOW_SEVERITY_VIOLATION_TYPES: ReadonlySet<ViolationType> = new Set<ViolationType>([
+  'connection_gap',
+  'camera_unavailable',
+]);
+
+export function isStrikeCountableViolation(type: ViolationType): boolean {
+  return !LOW_SEVERITY_VIOLATION_TYPES.has(type);
+}
 
 export interface IntegrityComputation {
   integrityScore: number;

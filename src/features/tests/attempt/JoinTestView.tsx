@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -17,8 +17,9 @@ import { useAuthStore } from '../../../store/authStore';
 import { useUIStore } from '../../../store/uiStore';
 import { testService } from '../../../services/testService';
 import { attemptService } from '../../../services/attemptService';
-import { triggerDemoWriteGuard } from '../../demo';
+import { isDemoModeActive, triggerDemoWriteGuard } from '../../demo';
 import { computeEffectiveTestStatus } from '../../../lib/grading';
+import { resolveWebcamMode } from '../../../lib/webcamPolicy';
 import { mapFirebaseError } from '../../../lib/firebaseErrors';
 import { formatDateTime } from '../../../lib/utils';
 import type { TestAttempt, TestItem } from '../../../types';
@@ -30,6 +31,13 @@ import {
   Loader,
 } from '../../../components/ui';
 import { PreTestChecklistCard } from '../../proctoring';
+import type { CameraCheckReadiness } from '../../proctoring/webcam/PreExamCameraCheckCard';
+
+const PreExamCameraCheckCard = lazy(() =>
+  import('../../proctoring/webcam/PreExamCameraCheckCard').then((m) => ({
+    default: m.PreExamCameraCheckCard,
+  }))
+);
 
 export function JoinTestView() {
   const { code = '' } = useParams<{ code: string }>();
@@ -43,6 +51,10 @@ export function JoinTestView() {
   const [error, setError] = useState<string | null>(null);
   const [acknowledged, setAcknowledged] = useState(false);
   const [proctoringConsent, setProctoringConsent] = useState(false);
+  const [cameraReadiness, setCameraReadiness] = useState<CameraCheckReadiness>({
+    ready: true,
+    unavailableOptional: false,
+  });
   const [starting, setStarting] = useState(false);
 
   useEffect(() => {
@@ -97,6 +109,11 @@ export function JoinTestView() {
     ? Math.max(0, test.settings.attemptLimit - attempts.length)
     : 0;
 
+  const webcamMode = useMemo(
+    () => (test?.proctoring.enabled ? resolveWebcamMode(test.proctoring) : 'off'),
+    [test]
+  );
+
   const canStartNewAttempt =
     Boolean(test) &&
     user?.role === 'student' &&
@@ -133,6 +150,15 @@ export function JoinTestView() {
       return;
     }
 
+    if (webcamMode === 'required' && !cameraReadiness.ready) {
+      pushToast({
+        title: 'Camera check required',
+        description: 'Please enable your camera and wait for face detection before starting.',
+        tone: 'warning',
+      });
+      return;
+    }
+
     setStarting(true);
     setError(null);
     try {
@@ -155,7 +181,15 @@ export function JoinTestView() {
         description: resumed ? 'Your saved answers and timer are restored.' : 'Good luck!',
         tone: 'success',
       });
-      navigate(`/student/attempt/${attempt.id}`, { replace: true });
+      navigate(`/student/attempt/${attempt.id}`, {
+        replace: true,
+        state: cameraReadiness.unavailableOptional
+          ? {
+              cameraUnavailableOptional: true,
+              cameraReason: cameraReadiness.reason,
+            }
+          : undefined,
+      });
     } catch (err) {
       const msg = mapFirebaseError(err, 'Unable to start the test right now.');
       setError(msg);
@@ -458,6 +492,16 @@ export function JoinTestView() {
                     />
                   )}
 
+                  {webcamMode !== 'off' && (
+                    <Suspense fallback={null}>
+                      <PreExamCameraCheckCard
+                        policy={test.proctoring}
+                        isDemoMode={isDemoModeActive()}
+                        onReadinessChange={setCameraReadiness}
+                      />
+                    </Suspense>
+                  )}
+
                   <label
                     htmlFor="understand-instructions-checkbox"
                     className="clay-inset flex cursor-pointer items-start gap-3 rounded-[18px] p-4"
@@ -482,6 +526,7 @@ export function JoinTestView() {
                       disabled={
                         !acknowledged ||
                         (test.proctoring.enabled && !proctoringConsent) ||
+                        (webcamMode === 'required' && !cameraReadiness.ready) ||
                         !canStartNewAttempt
                       }
                       loading={starting}

@@ -10,10 +10,15 @@ import {
 import type {
   BuilderQuestion,
   ProctoringPolicy,
+  ProctoringPreset,
   ShowResultMode,
   TestCategory,
   TestSettings,
+  WebcamMode,
+  WebcamSensitivity,
 } from '../../../types';
+import { resolveProctoringPresetPolicy } from '../../../lib/examSecurity';
+import { DEFAULT_SNAPSHOT_RETENTION_DAYS, resolveWebcamMode } from '../../../lib/webcamPolicy';
 import type { PublishValidationIssue } from '../../../lib/testValidation';
 import { ClayBadge, ClayButton, ClayCard, ClayInput, Toggle } from '../../../components/ui';
 import { cn, formatDateTime } from '../../../lib/utils';
@@ -343,6 +348,54 @@ export function SettingsStep({
 
           {proctoring.enabled && (
             <div className="clay-inset space-y-4 rounded-[20px] p-4">
+              <div className="space-y-2">
+                <span className="block text-xs font-semibold text-[var(--text-primary)]">
+                  Security preset
+                </span>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {(
+                    [
+                      {
+                        value: 'standard',
+                        title: 'Standard',
+                        desc: 'Flexible browser monitoring with optional dynamic watermark.',
+                      },
+                      {
+                        value: 'strict',
+                        title: 'Strict',
+                        desc: 'Forces fullscreen, blocks clipboard, enables dynamic watermark, focus blur, and auto-submit.',
+                      },
+                    ] as Array<{ value: ProctoringPreset; title: string; desc: string }>
+                  ).map((presetOpt) => {
+                    const active = (proctoring.preset ?? 'standard') === presetOpt.value;
+                    return (
+                      <button
+                        key={presetOpt.value}
+                        type="button"
+                        onClick={() =>
+                          onProctoringChange(
+                            resolveProctoringPresetPolicy(presetOpt.value, proctoring)
+                          )
+                        }
+                        className={cn(
+                          'cursor-pointer rounded-[16px] p-3.5 text-left transition-all',
+                          active
+                            ? 'bg-[var(--accent-soft)] ring-2 ring-[var(--accent-primary)]/40'
+                            : 'clay-surface-sm'
+                        )}
+                      >
+                        <p className="text-xs font-bold text-[var(--text-primary)]">
+                          {presetOpt.title}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                          {presetOpt.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <Toggle
                 checked={proctoring.fullscreenRequired}
                 onChange={(checked) => updateProctoring({ fullscreenRequired: checked })}
@@ -354,6 +407,18 @@ export function SettingsStep({
                 onChange={(checked) => updateProctoring({ blockCopyPaste: checked })}
                 label="Block copy, paste, cut & right-click"
                 description="Prevent clipboard actions, context menu, and restricted keyboard shortcuts during the attempt."
+              />
+              <Toggle
+                checked={Boolean(proctoring.watermarkEnabled ?? proctoring.preset === 'strict')}
+                onChange={(checked) => updateProctoring({ watermarkEnabled: checked })}
+                label="Show dynamic student watermark"
+                description="Displays a faint diagonal watermark with name, email prefix, attempt ID, and time across the exam screen."
+              />
+              <Toggle
+                checked={Boolean(proctoring.blurOnWindowBlur ?? true)}
+                onChange={(checked) => updateProctoring({ blurOnWindowBlur: checked })}
+                label="Blur exam content when window loses focus"
+                description="Hides question content whenever the browser tab or window loses focus."
               />
               <Toggle
                 checked={proctoring.autoSubmitOnLimit}
@@ -375,6 +440,120 @@ export function SettingsStep({
                     })
                   }
                 />
+              </div>
+
+              {/* On-Device Webcam Monitoring Settings */}
+              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                <div>
+                  <span className="block text-xs font-semibold text-[var(--text-primary)]">
+                    Webcam monitoring (on-device)
+                  </span>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                    Face and gaze checks run locally in the student&apos;s browser. Continuous video
+                    is never uploaded or recorded.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { value: 'off', label: 'Off' },
+                      { value: 'optional', label: 'Optional' },
+                      { value: 'required', label: 'Required' },
+                    ] as Array<{ value: WebcamMode; label: string }>
+                  ).map((opt) => {
+                    const currentMode = resolveWebcamMode(proctoring);
+                    const active = currentMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          updateProctoring({
+                            webcamMode: opt.value,
+                            webcamEnabled: opt.value !== 'off',
+                            saveSnapshots: proctoring.saveSnapshots ?? true,
+                            webcamSensitivity: proctoring.webcamSensitivity ?? 'normal',
+                            snapshotRetentionDays:
+                              proctoring.snapshotRetentionDays ?? DEFAULT_SNAPSHOT_RETENTION_DAYS,
+                          })
+                        }
+                        className={cn(
+                          'cursor-pointer rounded-[14px] px-3 py-2 text-xs font-bold transition-all',
+                          active
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/40'
+                            : 'clay-surface-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {resolveWebcamMode(proctoring) !== 'off' && (
+                  <div className="space-y-3 pt-1">
+                    <Toggle
+                      checked={proctoring.saveSnapshots !== false}
+                      onChange={(checked) => updateProctoring({ saveSnapshots: checked })}
+                      label="Save violation snapshots"
+                      description="Capture a low-res JPEG (max 320px wide, max 20 per attempt) only when an event occurs."
+                    />
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <span className="block text-xs font-semibold text-[var(--text-primary)]">
+                          Sensitivity
+                        </span>
+                        <div className="grid grid-cols-3 gap-2">
+                          {(
+                            [
+                              { value: 'relaxed', label: 'Relaxed' },
+                              { value: 'normal', label: 'Normal' },
+                              { value: 'strict', label: 'Strict' },
+                            ] as Array<{ value: WebcamSensitivity; label: string }>
+                          ).map((sens) => {
+                            const currentSens = proctoring.webcamSensitivity ?? 'normal';
+                            const active = currentSens === sens.value;
+                            return (
+                              <button
+                                key={sens.value}
+                                type="button"
+                                onClick={() => updateProctoring({ webcamSensitivity: sens.value })}
+                                className={cn(
+                                  'cursor-pointer rounded-[12px] px-2.5 py-2 text-xs font-semibold transition-all',
+                                  active
+                                    ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/40'
+                                    : 'clay-surface-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                )}
+                              >
+                                {sens.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <ClayInput
+                        label="Delete snapshots after (days)"
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={String(
+                          proctoring.snapshotRetentionDays ?? DEFAULT_SNAPSHOT_RETENTION_DAYS
+                        )}
+                        onChange={(e) =>
+                          updateProctoring({
+                            snapshotRetentionDays: Math.max(
+                              1,
+                              Math.min(365, Number(e.target.value) || DEFAULT_SNAPSHOT_RETENTION_DAYS)
+                            ),
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -606,9 +785,17 @@ export function ReviewPublishStep({
             Monitoring:{' '}
             <strong className="text-[var(--text-primary)]">
               {proctoring.enabled
-                ? `Enabled (limit ${proctoring.maxTabSwitches} warnings · ${
+                ? `${proctoring.preset === 'strict' ? 'Strict' : 'Standard'} (limit ${proctoring.maxTabSwitches} warnings · ${
                     proctoring.fullscreenRequired ? 'Fullscreen required' : 'Fullscreen optional'
                   } · ${proctoring.blockCopyPaste ? 'Copy/paste blocked' : 'Clipboard allowed'} · ${
+                    proctoring.watermarkEnabled || proctoring.preset === 'strict'
+                      ? 'Watermark on'
+                      : 'Watermark off'
+                  } · Webcam: ${resolveWebcamMode(proctoring)}${
+                    resolveWebcamMode(proctoring) !== 'off'
+                      ? ` (${proctoring.webcamSensitivity ?? 'normal'})`
+                      : ''
+                  } · ${
                     proctoring.autoSubmitOnLimit ? 'Auto-submit on limit' : 'Log only'
                   })`
                 : 'Disabled'}

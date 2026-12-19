@@ -1,6 +1,7 @@
 import { normalizeTestCode } from '../../lib/validators';
 import type {
   AppNotification,
+  AttemptSnapshot,
   AttemptViolation,
   BuilderQuestion,
   IntegrityAlert,
@@ -24,6 +25,7 @@ import {
   DEMO_PROFESSOR_USER,
   DEMO_QUESTION_BANK,
   DEMO_QUESTIONS_BY_TEST,
+  DEMO_SNAPSHOTS_BY_ATTEMPT,
   DEMO_STUDENT_NOTIFICATIONS,
   DEMO_STUDENT_RESULTS,
   DEMO_STUDENT_TOPIC_MASTERY,
@@ -143,6 +145,10 @@ export const demoService = {
 
   listAttemptViolations(attemptId: string): AttemptViolation[] {
     return clone(DEMO_VIOLATIONS_BY_ATTEMPT[attemptId] ?? []);
+  },
+
+  listAttemptSnapshots(attemptId: string): AttemptSnapshot[] {
+    return clone(DEMO_SNAPSHOTS_BY_ATTEMPT[attemptId] ?? []);
   },
 
   getStudentRankForTest(testId: string, studentId: string): { rank: number; totalStudents: number } {

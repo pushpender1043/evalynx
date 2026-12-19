@@ -1,5 +1,20 @@
 # Evalynx — Progress Log
 
+## Day 4A — On-Device Webcam Proctoring (Completed)
+- Added lazy-loaded `@mediapipe/tasks-vision` webcam monitoring (`src/features/proctoring/webcam/`) running on-device at 3–5 Hz with pure policy & unit tests (`webcamPolicy.ts` / `webcamPolicy.test.ts`), detections (`no_face`, `multiple_faces`, `looking_away`, `camera_blocked`, `camera_lost`, `camera_unavailable` — no `face_mismatch`), 10s cooldown, and 15s grace modal.
+- Wired only the 4 allowed surfaces: Test Builder Step 3/4 webcam settings (`Off`/`Optional`/`Required`, snapshot toggle, sensitivity, retention days), `JoinTestView` pre-exam camera check & privacy notice, `StudentAttemptView` draggable/minimisable preview, and `ViolationTimelineCard` type filters + clickable snapshot modal.
+- Capped low-res JPEG snapshots (`<=320px`, quality `0.5`, max `20/attempt`) in append-only `attempts/{id}/snapshots` (owner professor read only), updated `docs/FIRESTORE_RULES.md` & `docs/SECURITY.md`, and added Demo Mode sample preview/snapshot with zero `getUserMedia` calls.
+
+## Day 3B — Server-Side Exam Security & Hardening (Completed)
+- Added server-anchored `endsAt` deadlines, single-active-session enforcement (`sessionId` + `15s` `lastSeen` heartbeat + `BroadcastChannel` + `onSnapshot` lock screen), `'multi_session'` / `'connection_gap'` events, and rate-limited answer saving (`examSecurity.ts` + unit tests).
+- Added dynamic personal SVG watermark (`ExamWatermark`), focus-loss blur overlay (`FocusBlurOverlay`), and Standard/Strict preset + watermark toggles in Test Builder Step 3.
+- Hardened Vite prod build (no sourcemaps, console/debugger dropped), wired optional App Check (default off), rewrote `docs/FIRESTORE_RULES.md` (owner-only `answerKey`, `endsAt + 30s`, immutable timing/scores), and created `docs/SECURITY.md`.
+
+## Day 4A — Question Bank Browser & Test Builder Import Picker (Completed)
+- Expanded `questionBankService.ts` with full Firestore CRUD (`createBankQuestion`, `updateBankQuestion`, `deleteBankQuestion`) and newest-first sorting, plus pure helpers (`src/lib/questionBank.ts`) and unit tests (`questionBank.test.ts`).
+- Built `/professor/question-bank` (`QuestionBankView`, `BankQuestionFormModal`, `QuestionBankPage`) with stats strip, subject/type/difficulty/search filters, answer/rubric previews, create/edit/duplicate/delete modals, and 5 varied Demo Mode sample questions.
+- Added `ImportFromBankModal` multi-select picker inside Test Builder Step 2 (`From Bank` button), cloning selected items with fresh question/option IDs; wired `Question Bank` into professor `Topbar`, `SidebarTab`, and dashboard action card.
+
 ## Day 2A — Professor Test Builder & Tests List Polish (Completed)
 - Added `src/lib/testValidation.ts` + unit tests (`testValidation.test.ts`), unique 6-char join-code collision check (`A-Z, 2-9`, no `0/O/1/I/L`), and optional/nullable `startTime`/`endTime` schedules in `testService.ts`.
 - Upgraded `TestBuilderView`, `QuestionEditorCard`, and `TestBuilderSteps` with collapsible question cards, delete-question confirmation modal, persistent live summary strip, step-change auto-save with `Saving...`/`Saved` status, `beforeunload` + unsaved-changes leave modal, `EmptyTestsIllustration`, and a dedicated Publish Success screen with code/link Copy buttons.

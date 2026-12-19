@@ -15,15 +15,38 @@ export type ViolationType =
   | 'cut'
   | 'right_click'
   | 'shortcut_blocked'
-  | 'page_reload';
+  | 'page_reload'
+  | 'multi_session'
+  | 'connection_gap'
+  | 'no_face'
+  | 'multiple_faces'
+  | 'looking_away'
+  | 'camera_blocked'
+  | 'camera_lost'
+  | 'camera_unavailable';
+
+export type ViolationSeverity = 'low' | 'medium' | 'high';
+
+export type ProctoringPreset = 'standard' | 'strict';
+
+export type WebcamMode = 'off' | 'optional' | 'required';
+
+export type WebcamSensitivity = 'relaxed' | 'normal' | 'strict';
 
 export interface ProctoringPolicy {
   enabled: boolean;
+  preset?: ProctoringPreset;
   fullscreenRequired: boolean;
   maxTabSwitches: number;
   blockCopyPaste: boolean;
   webcamEnabled: boolean;
+  webcamMode?: WebcamMode;
+  saveSnapshots?: boolean;
+  webcamSensitivity?: WebcamSensitivity;
+  snapshotRetentionDays?: number;
   autoSubmitOnLimit: boolean;
+  watermarkEnabled?: boolean;
+  blurOnWindowBlur?: boolean;
 }
 
 export interface TestSettings {
@@ -94,12 +117,30 @@ export interface AttemptViolation {
   studentId: string;
   professorId: string;
   type: ViolationType;
+  severity?: ViolationSeverity;
   label: string;
   details?: string;
   questionNumber: number;
   strikeNumber: number;
+  snapshotId?: string;
   timestampMs: number;
   timestampIso: string;
+}
+
+export interface AttemptSnapshot {
+  id: string;
+  attemptId: string;
+  testId: string;
+  studentId: string;
+  professorId: string;
+  violationId?: string;
+  violationType: ViolationType;
+  label: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  timestampMs: number;
+  expiresAtMs: number;
 }
 
 export interface TestAttempt {
@@ -115,7 +156,10 @@ export interface TestAttempt {
   attemptNumber: number;
   status: AttemptStatus;
   startedAtMs: number;
+  endsAtMs?: number;
   durationMinutes: number;
+  sessionId?: string;
+  lastSeenMs?: number;
   submittedAtMs?: number;
   timeTakenSeconds?: number;
   questionOrder: string[];

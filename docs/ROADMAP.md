@@ -44,15 +44,16 @@
 - [x] Professor Submission Violation Timeline + `"Flag / Clear Flag"` decision with persisted review note, plus real Firestore Integrity Alerts card on Professor Dashboard
 - [x] Professor Analytics (`/professor/analytics`, `/professor/tests/:id/analytics`): per-test KPIs, score distribution chart, question-wise accuracy, hardest questions, average time, class comparison across tests, and **Export CSV** & **Export PDF**
 - [x] Student Analytics (`/student/analytics`): progress over time chart, topic-wise performance rings, weak topics (`< 70%`), and opt-in class rank (`#rank of N`)
+- [x] Day 3B Exam Security: server-anchored `endsAt + 30s` rules, single active session (`sessionId`, `15s` heartbeat, `BroadcastChannel`), dynamic watermark, focus blur overlay, rate-limited saves, App Check wiring, prod hardening, and `docs/SECURITY.md`
 
 ## Phase 4 — Question Bank Browser & Institution Controls
-- [ ] Dedicated Question Bank browser & picker inside Test Builder
+- [x] Dedicated Question Bank browser (`/professor/question-bank`) with CRUD, filters, and multi-select import picker inside Test Builder (`From Bank`)
 - [ ] Department Admin dashboard & bulk student roster management
 
 ## Phase 5 — Smart Webcam & Face/Eye Monitoring
-- [ ] Opt-in webcam calibration & lighting check before test start
-- [ ] On-device face presence, multi-face detection, and gaze deviation heuristics
-- [ ] Integrity risk scoring engine + professor violation snapshot review drawer
+- [x] Opt-in webcam calibration & lighting check before test start (`PreExamCameraCheckCard`, honest privacy & retention notice)
+- [x] On-device face presence, multi-face detection, and head pose/iris gaze heuristics (`@mediapipe/tasks-vision`, 3–5 Hz lazy-loaded, no `face_mismatch`)
+- [x] Integrity risk scoring integration + professor violation snapshot review modal & type filters (`attempts/{id}/snapshots`)
 
 ## Phase 6 — Gemini AI Question Generation & Subjective Grading
 - [ ] Server-side Gemini API proxy routes (`/api/ai/generate-questions`, `/api/ai/grade-answer`)

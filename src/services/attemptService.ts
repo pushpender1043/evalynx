@@ -7,9 +7,11 @@ import {
   getDocFromServer,
   getDocs,
   increment,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -18,11 +20,13 @@ import {
   isDemoModeActive,
   triggerDemoWriteGuard,
 } from '../features/demo/demoStore';
+import { generateSessionId } from '../lib/examSecurity';
 import { handleFirestoreError, OperationType } from '../lib/firestoreError';
 import { computeEffectiveTestStatus, gradeAttempt, shuffleArray } from '../lib/grading';
-import { computeIntegrityMetrics, VIOLATION_LABELS } from '../lib/proctoring';
+import { computeIntegrityMetrics, isStrikeCountableViolation, VIOLATION_LABELS } from '../lib/proctoring';
 import type {
   AttemptAnswer,
+  AttemptSnapshot,
   AttemptStatus,
   AttemptViolation,
   IntegrityAlert,
@@ -34,6 +38,7 @@ import type {
   TestAttempt,
   TestItem,
   UserProfile,
+  ViolationSeverity,
   ViolationType,
 } from '../types';
 import { requireFirebaseDb } from './firebase';
@@ -80,7 +85,10 @@ function mapAttemptDoc(id: string, data: Record<string, unknown>): TestAttempt {
     attemptNumber: typeof data.attemptNumber === 'number' ? data.attemptNumber : 1,
     status,
     startedAtMs: toMillis(data.startedAt ?? data.startedAtMs),
+    endsAtMs: data.endsAt ? toMillis(data.endsAt) : toMillis(data.startedAt ?? data.startedAtMs) + (typeof data.durationMinutes === 'number' ? data.durationMinutes : 60) * 60_000,
     durationMinutes: typeof data.durationMinutes === 'number' ? data.durationMinutes : 60,
+    sessionId: typeof data.sessionId === 'string' && data.sessionId ? data.sessionId : undefined,
+    lastSeenMs: data.lastSeen ? toMillis(data.lastSeen) : undefined,
     submittedAtMs: data.submittedAt ? toMillis(data.submittedAt) : undefined,
     timeTakenSeconds:
       typeof data.timeTakenSeconds === 'number' ? data.timeTakenSeconds : undefined,
@@ -148,11 +156,23 @@ function mapViolationDoc(
     'right_click',
     'shortcut_blocked',
     'page_reload',
+    'multi_session',
+    'connection_gap',
+    'no_face',
+    'multiple_faces',
+    'looking_away',
+    'camera_blocked',
+    'camera_lost',
+    'camera_unavailable',
   ]);
   const type: ViolationType =
     typeof data.type === 'string' && validTypes.has(data.type as ViolationType)
       ? (data.type as ViolationType)
       : 'tab_switch';
+  const severity: ViolationSeverity | undefined =
+    data.severity === 'low' || data.severity === 'medium' || data.severity === 'high'
+      ? data.severity
+      : undefined;
   const timestampMs = toMillis(data.timestampMs ?? data.timestamp);
 
   return {
@@ -162,10 +182,12 @@ function mapViolationDoc(
     studentId: typeof data.studentId === 'string' ? data.studentId : '',
     professorId: typeof data.professorId === 'string' ? data.professorId : '',
     type,
+    severity,
     label: typeof data.label === 'string' && data.label ? data.label : VIOLATION_LABELS[type],
     details: typeof data.details === 'string' && data.details ? data.details : undefined,
     questionNumber: typeof data.questionNumber === 'number' ? data.questionNumber : 1,
     strikeNumber: typeof data.strikeNumber === 'number' ? data.strikeNumber : 1,
+    snapshotId: typeof data.snapshotId === 'string' && data.snapshotId ? data.snapshotId : undefined,
     timestampMs,
     timestampIso: new Date(timestampMs).toISOString(),
   };
@@ -339,6 +361,86 @@ export const attemptService = {
     }
   },
 
+  async listAttemptSnapshots(attemptId: string): Promise<AttemptSnapshot[]> {
+    if (isDemoModeActive()) {
+      const { demoService } = await import('../features/demo/demoService');
+      return demoService.listAttemptSnapshots(attemptId);
+    }
+    const db = requireFirebaseDb();
+    try {
+      const snap = await getDocs(collection(db, 'attempts', attemptId, 'snapshots'));
+      return snap.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const timestampMs = toMillis(data.timestampMs ?? data.timestamp);
+          return {
+            id: d.id,
+            attemptId,
+            testId: typeof data.testId === 'string' ? data.testId : '',
+            studentId: typeof data.studentId === 'string' ? data.studentId : '',
+            professorId: typeof data.professorId === 'string' ? data.professorId : '',
+            violationId:
+              typeof data.violationId === 'string' && data.violationId
+                ? data.violationId
+                : undefined,
+            violationType:
+              typeof data.violationType === 'string'
+                ? (data.violationType as ViolationType)
+                : 'looking_away',
+            label: typeof data.label === 'string' ? data.label : 'Monitoring event',
+            dataUrl: typeof data.dataUrl === 'string' ? data.dataUrl : '',
+            width: typeof data.width === 'number' ? data.width : 320,
+            height: typeof data.height === 'number' ? data.height : 240,
+            timestampMs,
+            expiresAtMs:
+              typeof data.expiresAtMs === 'number'
+                ? data.expiresAtMs
+                : timestampMs + 30 * 86400 * 1000,
+          };
+        })
+        .filter((s) => s.dataUrl.startsWith('data:image/'))
+        .sort((a, b) => a.timestampMs - b.timestampMs);
+    } catch {
+      // Non-fatal fallback for students or before snapshot rules are published
+      return [];
+    }
+  },
+
+  async saveAttemptSnapshot(params: {
+    attemptId: string;
+    testId: string;
+    studentId: string;
+    professorId: string;
+    violationType: ViolationType;
+    label: string;
+    dataUrl: string;
+    width: number;
+    height: number;
+    retentionDays: number;
+  }): Promise<string> {
+    if (triggerDemoWriteGuard('save monitoring snapshot')) {
+      throw new DemoReadOnlyError('save monitoring snapshot');
+    }
+    const db = requireFirebaseDb();
+    const timestampMs = Date.now();
+    const expiresAtMs = timestampMs + Math.max(1, params.retentionDays) * 86400 * 1000;
+    const docRef = await addDoc(collection(db, 'attempts', params.attemptId, 'snapshots'), {
+      attemptId: params.attemptId,
+      testId: params.testId,
+      studentId: params.studentId,
+      professorId: params.professorId,
+      violationType: params.violationType,
+      label: params.label,
+      dataUrl: params.dataUrl,
+      width: params.width,
+      height: params.height,
+      timestamp: serverTimestamp(),
+      timestampMs,
+      expiresAtMs,
+    });
+    return docRef.id;
+  },
+
   async logViolation(params: {
     attemptId: string;
     testId: string;
@@ -347,9 +449,11 @@ export const attemptService = {
     studentName: string;
     professorId: string;
     type: ViolationType;
+    severity?: ViolationSeverity;
     details?: string;
     questionNumber: number;
     strikeNumber: number;
+    snapshotId?: string;
     allViolationTypesSoFar: ViolationType[];
   }): Promise<{
     violation: AttemptViolation;
@@ -374,10 +478,12 @@ export const attemptService = {
         studentId: params.studentId,
         professorId: params.professorId,
         type: params.type,
+        ...(params.severity ? { severity: params.severity } : {}),
         label,
         details: params.details || '',
         questionNumber: params.questionNumber,
         strikeNumber: params.strikeNumber,
+        ...(params.snapshotId ? { snapshotId: params.snapshotId } : {}),
         timestamp: serverTimestamp(),
         timestampMs,
       });
@@ -400,7 +506,7 @@ export const attemptService = {
       console.warn('Could not update attempt integrity metrics:', error);
     }
 
-    if (metrics.riskLevel === 'high' || params.strikeNumber >= 2) {
+    if (isStrikeCountableViolation(params.type) && (metrics.riskLevel === 'high' || params.strikeNumber >= 2)) {
       testService
         .createNotification({
           userId: params.professorId,
@@ -419,10 +525,12 @@ export const attemptService = {
         studentId: params.studentId,
         professorId: params.professorId,
         type: params.type,
+        severity: params.severity,
         label,
         details: params.details,
         questionNumber: params.questionNumber,
         strikeNumber: params.strikeNumber,
+        snapshotId: params.snapshotId,
         timestampMs,
         timestampIso: new Date(timestampMs).toISOString(),
       },
@@ -518,6 +626,8 @@ export const attemptService = {
         });
       }
 
+      const initialSessionId = generateSessionId();
+
       await setDoc(attemptRef, {
         testId: test.id,
         testTitle: test.title,
@@ -531,6 +641,8 @@ export const attemptService = {
         status: 'in_progress',
         startedAt: serverTimestamp(),
         lastSyncedAt: serverTimestamp(),
+        lastSeen: serverTimestamp(),
+        sessionId: initialSessionId,
         durationMinutes: test.settings.durationMinutes,
         questionOrder,
         optionOrders,
@@ -559,10 +671,21 @@ export const attemptService = {
       });
 
       const freshSnap = await getDocFromServer(attemptRef).catch(() => getDoc(attemptRef));
-      const attempt = mapAttemptDoc(
-        freshSnap.id,
-        (freshSnap.data() as Record<string, unknown>) ?? {}
-      );
+      const freshData = (freshSnap.data() as Record<string, unknown>) ?? {};
+      const startedAtMs = toMillis(freshData.startedAt);
+      const serverEndsAtMs = startedAtMs + test.settings.durationMinutes * 60_000;
+
+      // Seal server-anchored endsAt once immediately after server startedAt is known
+      if (!freshData.endsAt) {
+        await updateDoc(attemptRef, {
+          endsAt: Timestamp.fromMillis(serverEndsAtMs),
+        }).catch(() => {});
+      }
+
+      const attempt = mapAttemptDoc(freshSnap.id, {
+        ...freshData,
+        endsAt: freshData.endsAt ?? Timestamp.fromMillis(serverEndsAtMs),
+      });
       return { attempt, resumed: false };
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `attempts/${attemptRef.id}`);
@@ -633,6 +756,60 @@ export const attemptService = {
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `attempts/${attemptId}`);
     }
+  },
+
+  async claimAttemptSession(attemptId: string, sessionId: string): Promise<void> {
+    if (isDemoModeActive()) return;
+    const db = requireFirebaseDb();
+    await updateDoc(doc(db, 'attempts', attemptId), {
+      sessionId,
+      lastSeen: serverTimestamp(),
+    });
+  },
+
+  async sendAttemptHeartbeat(attemptId: string, sessionId: string): Promise<{ superseded: boolean }> {
+    if (isDemoModeActive()) return { superseded: false };
+    const db = requireFirebaseDb();
+    const attemptRef = doc(db, 'attempts', attemptId);
+    const snap = await getDocFromServer(attemptRef).catch(() => getDoc(attemptRef));
+    if (!snap.exists()) return { superseded: false };
+    const data = snap.data() as Record<string, unknown>;
+    if (data.status !== 'in_progress') return { superseded: false };
+    if (typeof data.sessionId === 'string' && data.sessionId && data.sessionId !== sessionId) {
+      return { superseded: true };
+    }
+    await updateDoc(attemptRef, {
+      lastSeen: serverTimestamp(),
+    });
+    return { superseded: false };
+  },
+
+  subscribeAttemptSession(
+    attemptId: string,
+    onUpdate: (info: { sessionId?: string; status?: AttemptStatus; lastSeenMs?: number }) => void
+  ): () => void {
+    if (isDemoModeActive()) return () => {};
+    const db = requireFirebaseDb();
+    return onSnapshot(
+      doc(db, 'attempts', attemptId),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, unknown>;
+        onUpdate({
+          sessionId: typeof data.sessionId === 'string' && data.sessionId ? data.sessionId : undefined,
+          status:
+            data.status === 'submitted' ||
+            data.status === 'auto_submitted' ||
+            data.status === 'evaluated'
+              ? data.status
+              : 'in_progress',
+          lastSeenMs: data.lastSeen ? toMillis(data.lastSeen) : undefined,
+        });
+      },
+      () => {
+        // Non-fatal listener error
+      }
+    );
   },
 
   async submitAttempt(params: {

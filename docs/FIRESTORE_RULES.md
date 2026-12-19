@@ -1,30 +1,29 @@
-# Evalynx — Firestore & Storage Security Rules
+# Evalynx — Firestore & Storage Security Rules (Day 3B Hardened)
 
-This document contains the production-ready security rules for **Cloud Firestore** and **Firebase Storage** supporting **Day 2 & Day 3 (Test Builder, Student Attempts, Auto/Manual Grading, Browser Proctoring Violation Logs, Integrity Review Flags, & Analytics)**.
+This document contains the hardened security rules for **Cloud Firestore** and **Firebase Storage** enforcing server-anchored deadlines, single-active-session tracking, immutable violation logs, owner-only answer keys, and read-only student score/integrity fields.
+
+> **Important Note on Spark vs. Blaze Plan**
+> These rules lock `tests/{testId}/private/answerKey`, `results/{resultId}`, and attempt score/integrity fields (`score`, `integrityScore`, `riskLevel`, `percentage`, `passed`, `questionGrades`) strictly away from student writes. Because grading must run with Admin privileges once `answerKey` is locked to professors only, objective auto-grading on submit requires a trusted **Cloud Function (Firebase Blaze plan)** — see `docs/SECURITY.md` and the "Needs my decision" summary for exact steps.
 
 ---
 
-## 1. Security Architecture Highlights
+## 1. Security Rules Enforced
 
-1. **Answer Key Isolation**:
-   - Student-visible questions live in `tests/{testId}/questions/{questionId}` and contain **zero** `correctAnswers` or `explanation` fields.
-   - Answer keys live exclusively in `tests/{testId}/private/answerKey`.
-   - Students can **never** read `private/answerKey` while they have an active (`in_progress`) attempt, and can only read it after submission when the professor allows result review (or never at all if you deploy the optional Cloud Function in Section 5).
-2. **Role & Ownership Enforcement**:
-   - Only users whose `users/{uid}.role == 'professor'` can create, edit, or delete tests, questions, answer keys, and question bank items — and only for documents where `professorId == request.auth.uid` (or `ownerId == request.auth.uid`).
-   - Students can only read published tests (`published == true`), read their own attempts/results, create attempts with their own `studentId`, and update answers only while `status == 'in_progress'`.
-3. **Immutable Submissions & Proctoring Violation Logs**:
-   - Once an attempt transitions out of `in_progress` to `submitted` or `auto_submitted`, the student can no longer modify `answers`, `startedAt`, or `durationMinutes`.
-   - Proctoring events in `attempts/{attemptId}/violations/{violationId}` are **append-only**: only the attempt owner student can create entries during an attempt, both the student and owning professor can read them, and **no client can update or delete** logged violations.
-   - Only the owning professor can update `questionGrades`, `score`, `percentage`, `passed`, `status == 'evaluated'`, and integrity decision fields (`professorFlagged`, `professorFlagCleared`, `professorFlagNote`, `professorReviewedAt`).
-4. **Opt-In Student Peer Ranking**:
-   - Students can read peer score summaries in `results/{resultId}` for a test **only when** that test explicitly sets `settings.showRankToStudents == true` and the student is enrolled (`request.auth.uid in testDoc(testId).data.joinedStudentIds`).
+1. **Owner-Only Answer Keys**: `tests/{testId}/private/answerKey` is readable and writable **only** by the owning professor (`isTestOwner(testId)`). Students can never read correct answers.
+2. **Published & Joined Test Access**: Students read only published tests they joined (and their own attempts/answers). Professors access only their own tests and related attempts. *(Note: unjoined lookup via `/join/:code` requires either a join-code Cloud Function or temporarily relaxing `tests` `get/list` to `resource.data.published == true` — see Section 4.)*
+3. **Server-Anchored Deadlines (`endsAt + 30s` grace)**:
+   - On attempt `create`, `startedAt` must equal `request.time`.
+   - `endsAt` can be sealed **once** (when absent) to exactly `startedAt + durationMinutes`, and is immutable thereafter.
+   - Student answer saves and submission transitions are rejected when `request.time > resource.data.endsAt + duration.value(30, 's')`.
+4. **Immutable Timing, Status & Grading Fields**:
+   - Students cannot modify `startedAt`, `endsAt`, `durationMinutes`, `studentId`, `testId`, `professorId`.
+   - Students cannot move `status` backwards (`submitted`/`auto_submitted`/`evaluated` → `in_progress`).
+   - Students cannot write `score`, `totalMarks`, `percentage`, `passed`, `correctCount`, `wrongCount`, `skippedCount`, `pendingReviewCount`, `questionGrades`, `integrityScore`, `riskLevel`, or `results/{resultId}`.
+5. **Append-Only Violation Logs**: Students can only **create** violation records on their own attempt (`update` and `delete` are denied for everyone), including `'multi_session'` and `'connection_gap'`.
 
 ---
 
 ## 2. Cloud Firestore Security Rules
-
-Copy and paste the rules below into **Firebase Console → Build → Firestore Database → Rules**, then click **Publish**.
 
 ```javascript
 rules_version = '2';
@@ -65,6 +64,42 @@ service cloud.firestore {
       return isProfessor() && testDoc(testId).data.professorId == request.auth.uid;
     }
 
+    function hasJoinedTest(testData) {
+      return isSignedIn()
+        && ('joinedStudentIds' in testData)
+        && (request.auth.uid in testData.joinedStudentIds);
+    }
+
+    function withinDeadlineGrace(attemptData) {
+      return ('endsAt' in attemptData)
+        ? request.time <= attemptData.endsAt + duration.value(30, 's')
+        : request.time <= attemptData.startedAt + duration.value(attemptData.durationMinutes, 'm') + duration.value(30, 's');
+    }
+
+    function scoreAndIntegrityUnchanged() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'score',
+        'totalMarks',
+        'percentage',
+        'passed',
+        'correctCount',
+        'wrongCount',
+        'skippedCount',
+        'pendingReviewCount',
+        'questionGrades',
+        'resultPublishedToStudent',
+        'integrityScore',
+        'riskLevel',
+        'violationCount',
+        'tabSwitchCount',
+        'primaryViolationReason',
+        'professorFlagged',
+        'professorFlagCleared',
+        'professorFlagNote',
+        'professorReviewedAtMs'
+      ]);
+    }
+
     // ─── Users Collection ───────────────────────────────────────────────
     match /users/{uid} {
       allow read: if isOwner(uid);
@@ -81,10 +116,11 @@ service cloud.firestore {
 
     // ─── Tests Collection ───────────────────────────────────────────────
     match /tests/{testId} {
-      // Professors read their own tests (drafts & published); students read published tests only
+      // Professors read only their own tests.
+      // Students read only published tests they have joined.
       allow read: if isSignedIn() && (
         resource.data.professorId == request.auth.uid ||
-        resource.data.published == true
+        (isStudent() && resource.data.published == true && hasJoinedTest(resource.data))
       );
 
       allow create: if isProfessor()
@@ -92,7 +128,8 @@ service cloud.firestore {
         && request.resource.data.title is string
         && request.resource.data.code is string;
 
-      // Full edits by owning professor; limited counter/join enrollment updates by students
+      // Full edits by owning professor only.
+      // Limited self-join enrolment write for students joining a published test.
       allow update: if (
         isProfessor()
         && resource.data.professorId == request.auth.uid
@@ -101,35 +138,25 @@ service cloud.firestore {
         isStudent()
         && resource.data.published == true
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['joinedStudentIds', 'enrolledCount', 'submittedCount'])
+             .hasOnly(['joinedStudentIds', 'enrolledCount'])
+        && request.resource.data.joinedStudentIds.hasAll(resource.data.joinedStudentIds)
       );
 
       allow delete: if isProfessor()
         && resource.data.professorId == request.auth.uid;
 
-      // Student-safe questions subcollection (NEVER contains answer keys)
+      // Student-safe questions subcollection (NEVER contains correct answers)
       match /questions/{questionId} {
         allow read: if isSignedIn() && (
           isTestOwner(testId) ||
-          testDoc(testId).data.published == true
+          (isStudent() && testDoc(testId).data.published == true && hasJoinedTest(testDoc(testId).data))
         );
         allow create, update, delete: if isTestOwner(testId);
       }
 
-      // Private answer key subcollection
+      // Private answer key subcollection — OWNER PROFESSOR ONLY
       match /private/{docId} {
-        // Owning professor always has full access.
-        // Students may only read `answerKey` on published tests AFTER they submit
-        // (for Spark-plan client auto-grading & result explanations).
-        // NOTE: If you deploy the Blaze-plan Cloud Function in Section 4,
-        // tighten `allow read` to `isTestOwner(testId)` only!
-        allow read: if isTestOwner(testId) || (
-          isStudent()
-          && docId == 'answerKey'
-          && testDoc(testId).data.published == true
-          && request.auth.uid in testDoc(testId).data.joinedStudentIds
-        );
-        allow create, update, delete: if isTestOwner(testId);
+        allow read, create, update, delete: if isTestOwner(testId);
       }
     }
 
@@ -147,40 +174,76 @@ service cloud.firestore {
         resource.data.professorId == request.auth.uid
       );
 
+      // Students can create an attempt anchored strictly to server request.time
       allow create: if isStudent()
         && request.resource.data.studentId == request.auth.uid
         && request.resource.data.status == 'in_progress'
-        && testDoc(request.resource.data.testId).data.published == true;
+        && request.resource.data.startedAt == request.time
+        && request.resource.data.score == 0
+        && request.resource.data.integrityScore == 100
+        && request.resource.data.riskLevel == 'low'
+        && testDoc(request.resource.data.testId).data.published == true
+        && request.resource.data.professorId == testDoc(request.resource.data.testId).data.professorId;
 
-      // Students can autosave while in_progress and lock/auto-grade once on submission.
-      // Owning professors can manually grade subjective questions and publish scores.
+      // Students:
+      // 1) One-time server-anchored `endsAt` seal immediately after creation (immutable thereafter).
+      // 2) Answer saves, session claim, heartbeat, or forward-only submission while `in_progress`
+      //    and within `endsAt + 30s` grace using `request.time`.
+      // 3) Cannot move status backwards or touch score/integrity fields.
+      // Owning professor: can grade subjective answers, update score/integrity review fields.
       allow update: if (
         isStudent()
         && resource.data.studentId == request.auth.uid
-        && resource.data.startedAt == request.resource.data.startedAt
-        && resource.data.durationMinutes == request.resource.data.durationMinutes
+        && resource.data.professorId == request.resource.data.professorId
         && resource.data.studentId == request.resource.data.studentId
         && resource.data.testId == request.resource.data.testId
+        && resource.data.startedAt == request.resource.data.startedAt
+        && resource.data.durationMinutes == request.resource.data.durationMinutes
+        && resource.data.status == 'in_progress'
+        && scoreAndIntegrityUnchanged()
         && (
-          // Auto-saving during active attempt
-          (resource.data.status == 'in_progress'
-            && request.resource.data.status in ['in_progress', 'submitted', 'auto_submitted'])
+          // One-time sealing of server-derived endsAt (matches startedAt + durationMinutes)
+          (
+            !('endsAt' in resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['endsAt'])
+            && request.resource.data.endsAt
+                 == resource.data.startedAt + duration.value(resource.data.durationMinutes, 'm')
+          )
           ||
-          // Immediate post-lock objective grading write (Spark-plan flow)
-          (resource.data.status in ['submitted', 'auto_submitted']
-            && resource.data.answers == request.resource.data.answers
-            && request.resource.data.status in ['submitted', 'auto_submitted', 'evaluated'])
+          // Active exam writes & forward-only submit before deadline + 30s grace
+          (
+            ('endsAt' in resource.data)
+            && request.resource.data.endsAt == resource.data.endsAt
+            && withinDeadlineGrace(resource.data)
+            && request.resource.data.status in ['in_progress', 'submitted', 'auto_submitted']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'answers',
+              'flaggedQuestionIds',
+              'lastSyncedAt',
+              'lastSeen',
+              'sessionId',
+              'status',
+              'submittedAt',
+              'autoSubmitReason'
+            ])
+            && (
+              request.resource.data.status == 'in_progress'
+              || request.resource.data.submittedAt == request.time
+            )
+          )
         )
       ) || (
         isProfessor()
         && resource.data.professorId == request.auth.uid
         && resource.data.studentId == request.resource.data.studentId
+        && resource.data.testId == request.resource.data.testId
+        && resource.data.startedAt == request.resource.data.startedAt
         && resource.data.answers == request.resource.data.answers
       );
 
       allow delete: if false;
 
-      // Immutable Proctoring Violation Logs (Day 3)
+      // Immutable Proctoring Violation Logs (create-only on own attempt)
       match /violations/{violationId} {
         allow read: if isSignedIn() && (
           get(/databases/$(database)/documents/attempts/$(attemptId)).data.studentId == request.auth.uid ||
@@ -200,10 +263,39 @@ service cloud.firestore {
             'cut',
             'right_click',
             'shortcut_blocked',
-            'page_reload'
+            'page_reload',
+            'multi_session',
+            'connection_gap',
+            'no_face',
+            'multiple_faces',
+            'looking_away',
+            'camera_blocked',
+            'camera_lost',
+            'camera_unavailable'
           ];
 
-        // Violations are append-only audit records
+        allow update, delete: if false;
+      }
+
+      // Append-only low-res webcam violation snapshots (owner professor read only)
+      match /snapshots/{snapshotId} {
+        allow read: if isSignedIn()
+          && get(/databases/$(database)/documents/attempts/$(attemptId)).data.professorId == request.auth.uid;
+
+        allow create: if isStudent()
+          && request.resource.data.attemptId == attemptId
+          && request.resource.data.studentId == request.auth.uid
+          && get(/databases/$(database)/documents/attempts/$(attemptId)).data.studentId == request.auth.uid
+          && request.resource.data.dataUrl is string
+          && request.resource.data.dataUrl.size() <= 150000
+          && request.resource.data.violationType in [
+            'no_face',
+            'multiple_faces',
+            'looking_away',
+            'camera_blocked',
+            'camera_lost'
+          ];
+
         allow update, delete: if false;
       }
     }
@@ -216,14 +308,13 @@ service cloud.firestore {
         (
           isStudent()
           && testDoc(resource.data.testId).data.settings.showRankToStudents == true
-          && request.auth.uid in testDoc(resource.data.testId).data.joinedStudentIds
+          && hasJoinedTest(testDoc(resource.data.testId).data)
         )
       );
 
-      allow create, update: if isSignedIn() && (
-        (isStudent() && request.resource.data.studentId == request.auth.uid) ||
-        (isProfessor() && request.resource.data.professorId == request.auth.uid)
-      );
+      // Students can NEVER create or modify results/score documents
+      allow create, update: if isProfessor()
+        && request.resource.data.professorId == request.auth.uid;
 
       allow delete: if false;
     }
@@ -245,18 +336,13 @@ service cloud.firestore {
 
 ## 3. Firebase Storage Rules (Question Image Uploads)
 
-Copy and paste into **Firebase Console → Build → Storage → Rules**, then click **Publish**.
-
 ```javascript
 rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
     match /question-images/{professorId}/{testId}/{fileName} {
-      // Any authenticated user (professor or enrolled student) can view question images
       allow read: if request.auth != null;
-
-      // Only the owning professor can upload valid images <= 5 MB
       allow write: if request.auth != null
         && request.auth.uid == professorId
         && request.resource.size <= 5 * 1024 * 1024
@@ -268,17 +354,12 @@ service firebase.storage {
 
 ---
 
-## 4. How to Apply These Rules
+## 4. Paste & Publish Steps (5 lines)
 
-1. Open the [Firebase Console](https://console.firebase.google.com/) and select your Evalynx project.
-2. Go to **Build → Firestore Database → Rules**.
-3. Replace the editor contents with the **Cloud Firestore Security Rules** from Section 2 and click **Publish**.
-4. Go to **Build → Storage** (click **Get Started** if Storage isn't initialized yet), open the **Rules** tab, paste the **Storage Rules** from Section 3, and click **Publish**.
+1. Open **Firebase Console** (`https://console.firebase.google.com/`) and select your Evalynx project.
+2. Navigate to **Build → Firestore Database → Rules**.
+3. Select all existing text and paste the **Cloud Firestore Security Rules** block from Section 2.
+4. Click **Publish** and wait for the "Rules published" confirmation banner.
+5. Repeat inside **Build → Storage → Rules** using Section 3 if Storage is enabled.
 
----
-
-## 5. Optional Upgrade: Strict Server-Only Grading (Blaze Plan Cloud Function)
-
-On Firebase's free Spark plan, Evalynx isolates `tests/{id}/private/answerKey` from `questions/*` and performs objective grading immediately after locking `attempts/{id}` to `submitted`/`auto_submitted`.
-
-If you upgrade to Firebase's Blaze plan and want **zero** student read access to `tests/{id}/private/answerKey`, tighten `tests/{testId}/private/{docId}` to `allow read: if isTestOwner(testId);` and deploy an `onDocumentUpdated("attempts/{attemptId}")` Cloud Function that runs `gradeAttempt` from `src/lib/grading.ts` whenever `status` transitions from `in_progress` to `submitted` or `auto_submitted`. `attemptService.submitAttempt` is already designed to fall back seamlessly when `private/answerKey` returns permission-denied!
+> **Join-by-code lookup note**: Because `tests/{testId}` restricts student reads to tests where `uid in joinedStudentIds`, looking up a brand-new test via `/join/:code` before joining requires either a small Cloud Function (`joinTestByCode`) or a public-metadata lookup doc (`joinCodes/{code}` containing only `testId`, `title`, `published`).

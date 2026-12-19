@@ -28,7 +28,7 @@ Assessment definition authored by a professor.
 - `enrolledCount`, `submittedCount`, `averageScore?`: `number`
 - `joinedStudentIds`: `string[]`
 - `settings`: `{ durationMinutes, startTime, endTime, shuffleQuestions, shuffleOptions, negativeMarking, attemptLimit, showResultMode: 'immediate' | 'after_review', passingMarks, showRankToStudents?: boolean }`
-- `proctoring`: `{ enabled: boolean, fullscreenRequired: boolean, maxTabSwitches: number, blockCopyPaste: boolean, webcamEnabled: boolean, autoSubmitOnLimit: boolean }`
+- `proctoring`: `{ enabled: boolean, preset?: 'standard' | 'strict', fullscreenRequired: boolean, maxTabSwitches: number, blockCopyPaste: boolean, webcamEnabled: boolean, autoSubmitOnLimit: boolean, watermarkEnabled?: boolean, blurOnWindowBlur?: boolean }`
 - `createdAt`, `updatedAt`: `Timestamp`
 
 ### `tests/{testId}/questions/{questionId}` (Student-Safe)
@@ -45,7 +45,7 @@ Public question payload readable by students during an attempt. **Never stores `
 - `rubric`: `string | null`
 
 ### `tests/{testId}/private/answerKey` (Isolated Grading Key)
-Isolated grading document stored separately from student question documents.
+Isolated grading document stored separately from student question documents. **Owner professor read/write only under Day 3B rules.**
 - `professorId`: `string`
 - `answers`: `Record<questionId, { correctAnswers: string[]; explanation: string }>`
 - `updatedAt`: `Timestamp`
@@ -67,7 +67,8 @@ Tracks a single student's active or completed exam session, answers, shuffle ord
 - `studentId`, `studentName`, `studentEmail`: `string`
 - `attemptNumber`: `number`
 - `status`: `'in_progress' | 'submitted' | 'auto_submitted' | 'evaluated'`
-- `startedAt`, `lastSyncedAt`, `submittedAt?`: `Timestamp` (server-anchored timer calculation)
+- `startedAt`, `endsAt`, `lastSyncedAt`, `lastSeen`, `submittedAt?`: `Timestamp` (`startedAt = serverTimestamp()`, `endsAt = startedAt + durationMinutes` sealed once & immutable)
+- `sessionId`: `string` (random per-tab identifier for single-active-session enforcement)
 - `durationMinutes`, `timeTakenSeconds?`: `number`
 - `questionOrder`: `string[]` (persisted per-student shuffle order)
 - `optionOrders`: `Record<questionId, string[]>`
@@ -79,7 +80,7 @@ Tracks a single student's active or completed exam session, answers, shuffle ord
 - `questionGrades`: `Record<questionId, { questionId, type, outcome, marksAwarded, maxMarks, negativeApplied, feedback?, evaluatedBy }>`
 - `showResultMode`: `'immediate' | 'after_review'`
 - `resultPublishedToStudent`: `boolean`
-- **Day 3 Proctoring & Professor Review Fields**:
+- **Day 3 / 3B Proctoring & Professor Review Fields**:
   - `proctoringEnabled`: `boolean`
   - `violationCount`, `tabSwitchCount`: `number`
   - `integrityScore`: `number` (`0–100`)
@@ -93,11 +94,11 @@ Tracks a single student's active or completed exam session, answers, shuffle ord
 ### `attempts/{attemptId}/violations/{violationId}` (Immutable Proctoring Log)
 Append-only monitoring event log written during a monitored student attempt.
 - `attemptId`, `testId`, `studentId`, `professorId`: `string`
-- `type`: `'tab_switch' | 'window_blur' | 'fullscreen_exit' | 'copy' | 'paste' | 'cut' | 'right_click' | 'shortcut_blocked' | 'page_reload'`
+- `type`: `'tab_switch' | 'window_blur' | 'fullscreen_exit' | 'copy' | 'paste' | 'cut' | 'right_click' | 'shortcut_blocked' | 'page_reload' | 'multi_session' | 'connection_gap'`
 - `label`: `string` (human-readable event title)
 - `details?`: `string` (context such as blocked shortcut key or limit reached)
 - `questionNumber`: `number` (1-indexed active question when event occurred)
-- `strikeNumber`: `number` (1-indexed sequential warning counter)
+- `strikeNumber`: `number` (1-indexed sequential warning counter; unchanged for low-severity `'connection_gap'`)
 - `timestamp`: `Timestamp` (`serverTimestamp()`)
 - `timestampMs`: `number` (client epoch milliseconds for exact chronological sorting)
 

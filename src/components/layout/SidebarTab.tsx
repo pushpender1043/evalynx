@@ -2,6 +2,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   FileText,
+  BookOpen,
   BarChart3,
   Bell,
   Settings,
@@ -49,6 +50,16 @@ export function SidebarTab() {
       path: `${base}/tests`,
       icon: FileText,
     },
+    ...(isProfessor
+      ? [
+          {
+            id: 'question-bank',
+            label: 'Question Bank',
+            path: '/professor/question-bank',
+            icon: BookOpen,
+          },
+        ]
+      : []),
     {
       id: 'analytics',
       label: isProfessor ? 'Analytics' : 'Results',

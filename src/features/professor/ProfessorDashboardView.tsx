@@ -220,9 +220,9 @@ export function ProfessorDashboardView() {
           />
           <IllustratedActionCard
             illustration={<QuestionBankIllustration size={108} />}
-            title="Manage Tests"
-            subtitle="Drafts, schedules & question bank"
-            onClick={() => navigate('/professor/tests')}
+            title="Question Bank"
+            subtitle="Browse, edit & reuse saved questions"
+            onClick={() => navigate('/professor/question-bank')}
           />
           <IllustratedActionCard
             illustration={<ResultsIllustration size={108} />}

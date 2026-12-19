@@ -1,4 +1,9 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
+import {
+  initializeAppCheck,
+  ReCaptchaV3Provider,
+  type AppCheck,
+} from 'firebase/app-check';
 import { getAuth, type Auth } from 'firebase/auth';
 import { getFirestore, type Firestore } from 'firebase/firestore';
 import { getStorage, type FirebaseStorage } from 'firebase/storage';
@@ -13,6 +18,8 @@ const firebaseConfig = {
 };
 
 const databaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID as string | undefined;
+const appCheckEnabledEnv = (import.meta.env.VITE_ENABLE_APP_CHECK as string | undefined) === 'true';
+const recaptchaSiteKey = import.meta.env.VITE_RECAPTCHA_SITE_KEY as string | undefined;
 
 function hasValidEnv(val: string | undefined, placeholder?: string): boolean {
   if (!val) return false;
@@ -32,6 +39,7 @@ let firebaseApp: FirebaseApp | null = null;
 let firebaseAuth: Auth | null = null;
 let firebaseDb: Firestore | null = null;
 let firebaseStorage: FirebaseStorage | null = null;
+let firebaseAppCheck: AppCheck | null = null;
 
 if (isFirebaseConfigured) {
   firebaseApp = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
@@ -39,6 +47,16 @@ if (isFirebaseConfigured) {
   firebaseDb = databaseId ? getFirestore(firebaseApp, databaseId) : getFirestore(firebaseApp);
   if (firebaseConfig.storageBucket) {
     firebaseStorage = getStorage(firebaseApp);
+  }
+  if (
+    typeof window !== 'undefined' &&
+    appCheckEnabledEnv &&
+    hasValidEnv(recaptchaSiteKey, 'your_recaptcha_site_key')
+  ) {
+    firebaseAppCheck = initializeAppCheck(firebaseApp, {
+      provider: new ReCaptchaV3Provider(recaptchaSiteKey!.trim()),
+      isTokenAutoRefreshEnabled: true,
+    });
   }
 }
 
@@ -73,6 +91,7 @@ export function getFirebaseInitStatus() {
     authReady: Boolean(firebaseAuth),
     firestoreReady: Boolean(firebaseDb),
     storageReady: Boolean(firebaseStorage),
+    appCheckEnabled: Boolean(firebaseAppCheck),
   };
 }
 
