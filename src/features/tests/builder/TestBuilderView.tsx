@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -13,6 +13,7 @@ import {
   Plus,
   Save,
   Send,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import type {
@@ -49,6 +50,12 @@ import {
 import { ImportFromBankModal } from '../../questionBank';
 import { QuestionEditorCard } from './QuestionEditorCard';
 import { BasicInfoStep, ReviewPublishStep, SettingsStep } from './TestBuilderSteps';
+
+const AiQuestionGeneratorModal = lazy(() =>
+  import('../../ai/AiQuestionGeneratorModal').then((m) => ({
+    default: m.AiQuestionGeneratorModal,
+  }))
+);
 
 const STEPS = [
   { id: 0, label: '1. Basic Info' },
@@ -95,6 +102,8 @@ function createDefaultSettings(): TestSettings {
     showResultMode: 'immediate',
     passingMarks: 1,
     showRankToStudents: false,
+    allowAiFeatures: true,
+    showFeedbackToStudents: false,
   };
 }
 
@@ -118,6 +127,7 @@ function createDefaultProctoring(): ProctoringPolicy {
 
 export function TestBuilderView() {
   const { id: routeTestId } = useParams<{ id?: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
   const pushToast = useUIStore((s) => s.pushToast);
@@ -158,7 +168,19 @@ export function TestBuilderView() {
   const [copiedSuccessField, setCopiedSuccessField] = useState<'code' | 'link' | null>(null);
 
   const [bankPickerOpen, setBankPickerOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Open Questions step & AI modal directly when arriving from dashboard (?ai=1)
+  useEffect(() => {
+    if (searchParams.get('ai') === '1') {
+      setStep(1);
+      setAiModalOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete('ai');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   // Load existing test when editing `/professor/tests/:id/edit`
   useEffect(() => {
@@ -750,6 +772,14 @@ export function TestBuilderView() {
                 From Bank
               </ClayButton>
               <ClayButton
+                variant="secondary"
+                size="sm"
+                onClick={() => setAiModalOpen(true)}
+                leftIcon={<Sparkles className="h-3.5 w-3.5 text-[var(--accent-primary)]" />}
+              >
+                Generate with AI
+              </ClayButton>
+              <ClayButton
                 variant="primary"
                 size="sm"
                 onClick={handleAddQuestion}
@@ -928,6 +958,32 @@ export function TestBuilderView() {
             });
           }}
         />
+      )}
+
+      {/* Lazy-Loaded AI Question Generator Modal */}
+      {user && aiModalOpen && (
+        <Suspense fallback={null}>
+          <AiQuestionGeneratorModal
+            open={aiModalOpen}
+            onClose={() => setAiModalOpen(false)}
+            professorId={user.uid}
+            defaultSubject={subject}
+            allowAiFeatures={settings.allowAiFeatures !== false}
+            startingOrder={questions.length}
+            onAddSelected={(generated) => {
+              setQuestions((prev) => [
+                ...prev,
+                ...generated.map((q, idx) => ({ ...q, order: prev.length + idx })),
+              ]);
+              markDirty();
+              pushToast({
+                title: `Added ${generated.length} AI question${generated.length === 1 ? '' : 's'}`,
+                description: 'Review prompts, options, and answers before publishing.',
+                tone: 'success',
+              });
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Delete Question Confirmation Modal */}

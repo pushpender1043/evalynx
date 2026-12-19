@@ -1,4 +1,5 @@
 import type {
+  AiGradeSuggestionMeta,
   AppNotification,
   AttemptSnapshot,
   AttemptViolation,
@@ -1278,3 +1279,69 @@ export function getDemoAnswerKey(testId: string): Record<string, QuestionAnswerK
   });
   return key;
 }
+
+export const DEMO_AI_GENERATED_QUESTIONS: BuilderQuestion[] = [
+  {
+    id: 'demo-ai-q1',
+    order: 0,
+    type: 'mcq',
+    prompt: 'Which data structure is used internally by Breadth-First Search (BFS) to track frontier vertices?',
+    options: [
+      { id: 'demo-ai-q1-a', text: 'Stack' },
+      { id: 'demo-ai-q1-b', text: 'Queue' },
+      { id: 'demo-ai-q1-c', text: 'Disjoint Set' },
+      { id: 'demo-ai-q1-d', text: 'Trie' },
+    ],
+    correctAnswers: ['demo-ai-q1-b'],
+    marks: 2,
+    negativeMarks: 0,
+    difficulty: 'easy',
+    topic: 'Graph Traversal',
+    explanation: 'BFS visits nodes level by level using a FIFO queue.',
+    rubric: '',
+  },
+  {
+    id: 'demo-ai-q2',
+    order: 1,
+    type: 'true_false',
+    prompt: 'Dijkstra’s algorithm always produces correct shortest paths even when edge weights are negative.',
+    options: [
+      { id: 'demo-ai-q2-t', text: 'True' },
+      { id: 'demo-ai-q2-f', text: 'False' },
+    ],
+    correctAnswers: ['demo-ai-q2-f'],
+    marks: 1,
+    negativeMarks: 0,
+    difficulty: 'medium',
+    topic: 'Shortest Paths',
+    explanation: 'Dijkstra assumes non-negative edge weights; use Bellman-Ford when negative edges exist.',
+    rubric: '',
+  },
+  {
+    id: 'demo-ai-q3',
+    order: 2,
+    type: 'long_answer',
+    prompt: 'Explain the difference between dynamic programming memoization and tabulation with one example.',
+    options: [],
+    correctAnswers: [],
+    marks: 5,
+    negativeMarks: 0,
+    difficulty: 'medium',
+    topic: 'Dynamic Programming',
+    explanation: 'Memoization is top-down recursion with caching; tabulation builds a table bottom-up.',
+    rubric: '2 pts for top-down vs bottom-up contrast; 2 pts for worked example (e.g. Fibonacci/Knapsack); 1 pt for space/stack overhead note.',
+  },
+];
+
+export const DEMO_AI_GRADING_SUGGESTION: AiGradeSuggestionMeta = {
+  marks: 4,
+  reasoning: [
+    'Correctly defines the recurrence relation and base cases for the subproblem.',
+    'Explains why memoization avoids exponential recomputation clearly.',
+    'Briefly misses mentioning recursion stack space overhead compared to tabulation.',
+  ],
+  confidence: 'high',
+  model: 'gemini-2.5-flash',
+  suggestedAtMs: NOW - 15 * 60 * 1000,
+};
+

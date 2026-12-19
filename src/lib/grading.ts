@@ -167,9 +167,17 @@ export function gradeAttempt(params: {
   negativeMarkingEnabled: boolean;
   passingMarks: number;
   manualGrades?: Record<string, { marksAwarded: number; feedback?: string }>;
+  existingGrades?: Record<string, QuestionGradeDetail>;
 }): AttemptGradingSummary {
-  const { questions, answerKey, answers, negativeMarkingEnabled, passingMarks, manualGrades } =
-    params;
+  const {
+    questions,
+    answerKey,
+    answers,
+    negativeMarkingEnabled,
+    passingMarks,
+    manualGrades,
+    existingGrades,
+  } = params;
 
   let rawScore = 0;
   let totalMarks = 0;
@@ -192,6 +200,11 @@ export function gradeAttempt(params: {
       negativeMarkingEnabled
     );
 
+    const existingAi = existingGrades?.[question.id]?.aiSuggested;
+    if (existingAi) {
+      grade = { ...grade, aiSuggested: existingAi };
+    }
+
     const manual = manualGrades?.[question.id];
     if (manual && Number.isFinite(manual.marksAwarded)) {
       const clamped = roundMarks(Math.max(0, Math.min(maxMarks, manual.marksAwarded)));
@@ -202,6 +215,7 @@ export function gradeAttempt(params: {
         negativeApplied: 0,
         feedback: manual.feedback?.trim() || '',
         evaluatedBy: 'professor',
+        ...(existingAi ? { aiSuggested: existingAi } : {}),
       };
     }
 

@@ -129,6 +129,8 @@ export function mapTestDoc(id: string, data: Record<string, unknown>): TestItem 
     showResultMode,
     passingMarks,
     showRankToStudents: Boolean(settingsRaw.showRankToStudents ?? false),
+    allowAiFeatures: settingsRaw.allowAiFeatures !== false,
+    showFeedbackToStudents: Boolean(settingsRaw.showFeedbackToStudents ?? false),
   };
 
   return {

@@ -60,6 +60,8 @@ export interface TestSettings {
   showResultMode: ShowResultMode;
   passingMarks: number;
   showRankToStudents?: boolean;
+  allowAiFeatures?: boolean;
+  showFeedbackToStudents?: boolean;
 }
 
 export interface TestItem {
@@ -99,6 +101,16 @@ export interface AttemptAnswer {
 
 export type AttemptStatus = 'in_progress' | 'submitted' | 'auto_submitted' | 'evaluated';
 
+export type AiConfidenceLevel = 'low' | 'medium' | 'high';
+
+export interface AiGradeSuggestionMeta {
+  marks: number;
+  reasoning: string[];
+  confidence: AiConfidenceLevel;
+  model: string;
+  suggestedAtMs: number;
+}
+
 export interface QuestionGradeDetail {
   questionId: string;
   type: 'mcq' | 'multi_select' | 'true_false' | 'short_answer' | 'long_answer';
@@ -108,6 +120,7 @@ export interface QuestionGradeDetail {
   negativeApplied: number;
   feedback?: string;
   evaluatedBy: 'auto' | 'professor' | 'pending';
+  aiSuggested?: AiGradeSuggestionMeta;
 }
 
 export interface AttemptViolation {

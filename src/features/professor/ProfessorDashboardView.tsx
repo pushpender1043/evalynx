@@ -71,7 +71,6 @@ export function ProfessorDashboardView() {
   const [dataLoading, setDataLoading] = useState(true);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [selectedTest, setSelectedTest] = useState<TestItem | null>(null);
-  const [aiPreviewOpen, setAiPreviewOpen] = useState(false);
 
   const navigate = useNavigate();
 
@@ -409,8 +408,8 @@ export function ProfessorDashboardView() {
             eyebrow="AI Studio Preview"
             title="AI Question Generator"
             description="Draft balanced MCQs, rubrics, and topic-tagged short answers from lecture notes in seconds."
-            actionLabel="Explore workflow"
-            onAction={() => setAiPreviewOpen(true)}
+            actionLabel="Generate with AI"
+            onAction={() => navigate('/professor/tests/new?ai=1')}
             illustration={<PromoIllustration size={102} />}
             className="h-full"
           />
@@ -604,40 +603,6 @@ export function ProfessorDashboardView() {
             </div>
           </div>
         )}
-      </Modal>
-
-      {/* AI Question Generator Preview Modal */}
-      <Modal
-        open={aiPreviewOpen}
-        onClose={() => setAiPreviewOpen(false)}
-        title="AI Question Generator"
-        description="Scheduled for the upcoming AI Evaluation milestone"
-      >
-        <div className="space-y-4">
-          <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
-            Soon you will be able to upload a syllabus or topic outline to auto-draft MCQs,
-            multiple-correct items, and grading rubrics directly into your Test Builder.
-          </p>
-          <p className="text-xs text-[var(--text-muted)]">
-            Today, you can create questions manually, bulk-import via CSV, and reuse items from your
-            saved Question Bank.
-          </p>
-          <div className="flex justify-end gap-2 pt-1">
-            <ClayButton variant="ghost" size="sm" onClick={() => setAiPreviewOpen(false)}>
-              Close
-            </ClayButton>
-            <ClayButton
-              variant="navy"
-              size="sm"
-              onClick={() => {
-                setAiPreviewOpen(false);
-                handleCreateTest();
-              }}
-            >
-              Open Test Builder
-            </ClayButton>
-          </div>
-        </div>
       </Modal>
     </div>
   );

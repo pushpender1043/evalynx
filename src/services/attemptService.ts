@@ -25,6 +25,7 @@ import { handleFirestoreError, OperationType } from '../lib/firestoreError';
 import { computeEffectiveTestStatus, gradeAttempt, shuffleArray } from '../lib/grading';
 import { computeIntegrityMetrics, isStrikeCountableViolation, VIOLATION_LABELS } from '../lib/proctoring';
 import type {
+  AiGradeSuggestionMeta,
   AttemptAnswer,
   AttemptSnapshot,
   AttemptStatus,
@@ -1031,6 +1032,7 @@ export const attemptService = {
       negativeMarkingEnabled: test.settings.negativeMarking,
       passingMarks: test.settings.passingMarks,
       manualGrades,
+      existingGrades: attempt.questionGrades,
     });
 
     const finalStatus: AttemptStatus = graded.hasPendingReview ? 'submitted' : 'evaluated';
@@ -1089,6 +1091,42 @@ export const attemptService = {
       return { ...attempt, ...updatePayload };
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `attempts/${attemptId}`);
+    }
+  },
+
+  async saveAiGradeSuggestion(params: {
+    attemptId: string;
+    questionId: string;
+    questionType: QuestionGradeDetail['type'];
+    maxMarks: number;
+    existingGrade?: QuestionGradeDetail;
+    suggestion: AiGradeSuggestionMeta;
+  }): Promise<QuestionGradeDetail> {
+    if (triggerDemoWriteGuard('save an AI grading suggestion')) {
+      throw new DemoReadOnlyError('save an AI grading suggestion');
+    }
+    const db = requireFirebaseDb();
+    const base: QuestionGradeDetail = params.existingGrade ?? {
+      questionId: params.questionId,
+      type: params.questionType,
+      outcome: 'pending_review',
+      marksAwarded: 0,
+      maxMarks: params.maxMarks,
+      negativeApplied: 0,
+      evaluatedBy: 'pending',
+    };
+    const nextDetail: QuestionGradeDetail = {
+      ...base,
+      aiSuggested: params.suggestion,
+    };
+
+    try {
+      await updateDoc(doc(db, 'attempts', params.attemptId), {
+        [`questionGrades.${params.questionId}`]: nextDetail,
+      });
+      return nextDetail;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `attempts/${params.attemptId}`);
     }
   },
 };

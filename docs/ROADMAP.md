@@ -55,10 +55,10 @@
 - [x] On-device face presence, multi-face detection, and head pose/iris gaze heuristics (`@mediapipe/tasks-vision`, 3–5 Hz lazy-loaded, no `face_mismatch`)
 - [x] Integrity risk scoring integration + professor violation snapshot review modal & type filters (`attempts/{id}/snapshots`)
 
-## Phase 6 — Gemini AI Question Generation & Subjective Grading
-- [ ] Server-side Gemini API proxy routes (`/api/ai/generate-questions`, `/api/ai/grade-answer`)
-- [ ] Syllabus/topic-to-question generator with difficulty & Bloom's taxonomy controls
-- [ ] Rubric-based AI draft grading for short/long answers with professor approval workflow
+## Phase 6 — Gemini AI Question Generation & Subjective Grading (Day 4B)
+- [x] Lazy-loaded Firebase AI Logic gateway (`src/services/aiService.ts`, Gemini Developer API provider, zero client API key, App Check ready, `50/day` quota)
+- [x] AI Question Generator modal with topic/source text, difficulty, question types, language (`English`/`Hindi`/`Hinglish`), `zod` validation, and editable preview list
+- [x] Prompt-injection-safe AI grading assist for short/long answers (single + bulk with cancel) with explicit professor approval workflow and per-test toggles
 
 ## Phase 7 — Coding Assessments, Adaptive Mode & Bilingual Support
 - [ ] Embedded code editor with multi-language templates and test-case runner

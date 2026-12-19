@@ -18,7 +18,7 @@ This document contains the hardened security rules for **Cloud Firestore** and *
 4. **Immutable Timing, Status & Grading Fields**:
    - Students cannot modify `startedAt`, `endsAt`, `durationMinutes`, `studentId`, `testId`, `professorId`.
    - Students cannot move `status` backwards (`submitted`/`auto_submitted`/`evaluated` → `in_progress`).
-   - Students cannot write `score`, `totalMarks`, `percentage`, `passed`, `correctCount`, `wrongCount`, `skippedCount`, `pendingReviewCount`, `questionGrades`, `integrityScore`, `riskLevel`, or `results/{resultId}`.
+   - Students cannot write `score`, `totalMarks`, `percentage`, `passed`, `correctCount`, `wrongCount`, `skippedCount`, `pendingReviewCount`, `questionGrades` (including `questionGrades.*.aiSuggested`), `integrityScore`, `riskLevel`, or `results/{resultId}`.
 5. **Append-Only Violation Logs**: Students can only **create** violation records on their own attempt (`update` and `delete` are denied for everyone), including `'multi_session'` and `'connection_gap'`.
 
 ---
@@ -326,6 +326,26 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && resource.data.userId == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow delete: if false;
+    }
+
+    // ─── AI Daily Usage Quota (Professor-only, capped at 50/day) ────────
+    match /aiUsage/{professorId}/days/{dayKey} {
+      allow read: if isProfessor() && isOwner(professorId);
+      allow create: if isProfessor()
+        && isOwner(professorId)
+        && request.resource.data.professorId == professorId
+        && request.resource.data.dayKey == dayKey
+        && request.resource.data.count is int
+        && request.resource.data.count == 1;
+      allow update: if isProfessor()
+        && isOwner(professorId)
+        && resource.data.professorId == professorId
+        && request.resource.data.professorId == professorId
+        && request.resource.data.dayKey == resource.data.dayKey
+        && request.resource.data.count is int
+        && request.resource.data.count == resource.data.count + 1
+        && request.resource.data.count <= 50;
       allow delete: if false;
     }
   }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -9,6 +9,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  AiGradeSuggestionMeta,
   AttemptSnapshot,
   AttemptViolation,
   PublicQuestion,
@@ -16,22 +17,35 @@ import type {
   TestAttempt,
   TestItem,
 } from '../../../types';
+import { AI_BULK_DELAY_MS, AI_MODEL_NAME, AiServiceError } from '../../../lib/aiPolicy';
 import { isObjectiveQuestionType } from '../../../lib/grading';
 import { mapFirebaseError } from '../../../lib/firebaseErrors';
+import { aiService } from '../../../services/aiService';
 import { attemptService } from '../../../services/attemptService';
 import { isDemoModeActive, triggerDemoWriteGuard } from '../../demo';
 import { ViolationTimelineCard } from '../../proctoring';
+import { useAuthStore } from '../../../store/authStore';
 import { useUIStore } from '../../../store/uiStore';
 import { ClayBadge, ClayButton, ClayCard, ClayInput, Loader } from '../../../components/ui';
+
+const AiGradingSuggestionPanel = lazy(() =>
+  import('../../ai/AiGradingSuggestionPanel').then((m) => ({
+    default: m.AiGradingSuggestionPanel,
+  }))
+);
 
 export function SubmissionGradingView() {
   const { id: testId, attemptId } = useParams<{ id: string; attemptId: string }>();
   const navigate = useNavigate();
+  const user = useAuthStore((s) => s.user);
   const pushToast = useUIStore((s) => s.pushToast);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [bulkQuestionId, setBulkQuestionId] = useState<string | null>(null);
+  const [bulkProgressText, setBulkProgressText] = useState('');
+  const bulkCancelRef = useRef(false);
 
   const [attempt, setAttempt] = useState<TestAttempt | null>(null);
   const [test, setTest] = useState<TestItem | null>(null);
@@ -159,6 +173,128 @@ export function SubmissionGradingView() {
       setError(mapFirebaseError(err, 'Could not save grades. Please try again.'));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveAiSuggestion = async (
+    targetAttemptId: string,
+    question: PublicQuestion,
+    suggestion: AiGradeSuggestionMeta
+  ) => {
+    if (!attempt) return;
+    const existingGrade =
+      targetAttemptId === attempt.id ? attempt.questionGrades[question.id] : undefined;
+    const updatedDetail = await attemptService.saveAiGradeSuggestion({
+      attemptId: targetAttemptId,
+      questionId: question.id,
+      questionType: question.type,
+      maxMarks: question.marks,
+      existingGrade,
+      suggestion,
+    });
+    if (targetAttemptId === attempt.id) {
+      setAttempt((prev) =>
+        prev
+          ? {
+              ...prev,
+              questionGrades: {
+                ...prev.questionGrades,
+                [question.id]: updatedDetail,
+              },
+            }
+          : prev
+      );
+    }
+  };
+
+  const handleBulkSuggestForQuestion = async (question: PublicQuestion) => {
+    if (!user || !test || isDemoModeActive()) return;
+    bulkCancelRef.current = false;
+    setBulkQuestionId(question.id);
+    setError(null);
+
+    try {
+      const allSubmissions = await attemptService.listTestSubmissions(test.id, user.uid);
+      const pending = allSubmissions.filter((sub) => {
+        if (sub.status === 'in_progress') return false;
+        const g = sub.questionGrades[question.id];
+        return !g || g.outcome === 'pending_review';
+      });
+
+      if (pending.length === 0) {
+        pushToast({
+          title: 'Nothing pending',
+          description: 'All submissions for this question are already graded.',
+          tone: 'info',
+        });
+        return;
+      }
+
+      let processed = 0;
+      for (let i = 0; i < pending.length; i += 1) {
+        if (bulkCancelRef.current) break;
+        const sub = pending[i];
+        setBulkProgressText(`${i + 1} / ${pending.length}`);
+        const answerText = sub.answers[question.id]?.textAnswer ?? '';
+        const res = await aiService.suggestGrade({
+          professorId: user.uid,
+          allowAiFeatures: test.settings.allowAiFeatures !== false,
+          skipCooldown: i > 0,
+          input: {
+            questionText: question.prompt,
+            rubric: question.rubric,
+            maxMarks: question.marks,
+            studentAnswer: answerText,
+          },
+        });
+        const meta: AiGradeSuggestionMeta = {
+          marks: res.suggestedMarks,
+          reasoning: res.reasoning,
+          confidence: res.confidence,
+          model: res.model || AI_MODEL_NAME,
+          suggestedAtMs: Date.now(),
+        };
+        const updatedDetail = await attemptService.saveAiGradeSuggestion({
+          attemptId: sub.id,
+          questionId: question.id,
+          questionType: question.type,
+          maxMarks: question.marks,
+          existingGrade: sub.questionGrades[question.id],
+          suggestion: meta,
+        });
+        if (sub.id === attempt?.id) {
+          setAttempt((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  questionGrades: {
+                    ...prev.questionGrades,
+                    [question.id]: updatedDetail,
+                  },
+                }
+              : prev
+          );
+        }
+        processed += 1;
+        if (i < pending.length - 1 && !bulkCancelRef.current) {
+          await new Promise((resolve) => window.setTimeout(resolve, AI_BULK_DELAY_MS));
+        }
+      }
+
+      pushToast({
+        title: bulkCancelRef.current ? 'Bulk AI review stopped' : 'Bulk AI suggestions ready',
+        description: `Saved suggestions for ${processed} pending response(s). Review and accept marks manually.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      setError(
+        err instanceof AiServiceError
+          ? err.message
+          : mapFirebaseError(err, 'Bulk AI suggestion failed.')
+      );
+    } finally {
+      setBulkQuestionId(null);
+      setBulkProgressText('');
     }
   };
 
@@ -361,6 +497,43 @@ export function SubmissionGradingView() {
                       <p className="font-bold text-[var(--accent-soft-text)]">Grading Rubric</p>
                       <p className="mt-1 text-[var(--text-secondary)]">{q.rubric}</p>
                     </div>
+                  )}
+
+                  {user && (
+                    <Suspense fallback={null}>
+                      <AiGradingSuggestionPanel
+                        professorId={user.uid}
+                        allowAiFeatures={test.settings.allowAiFeatures !== false}
+                        questionText={q.prompt}
+                        rubric={q.rubric}
+                        maxMarks={q.marks}
+                        studentAnswer={studentAns?.textAnswer ?? ''}
+                        suggestion={grade?.aiSuggested}
+                        onSuggestionGenerated={(meta) =>
+                          handleSaveAiSuggestion(attempt.id, q, meta)
+                        }
+                        onAcceptSuggestion={(marks, suggestedFeedback) => {
+                          setManualEdits((prev) => ({
+                            ...prev,
+                            [q.id]: {
+                              marksAwarded: String(marks),
+                              feedback: prev[q.id]?.feedback || suggestedFeedback,
+                            },
+                          }));
+                          pushToast({
+                            title: 'Suggestion applied to draft',
+                            description: 'Edit if needed, then click Save & Publish Grade to finalize.',
+                            tone: 'info',
+                          });
+                        }}
+                        onBulkSuggest={() => void handleBulkSuggestForQuestion(q)}
+                        bulkRunning={bulkQuestionId === q.id}
+                        bulkProgressText={bulkProgressText}
+                        onCancelBulk={() => {
+                          bulkCancelRef.current = true;
+                        }}
+                      />
+                    </Suspense>
                   )}
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

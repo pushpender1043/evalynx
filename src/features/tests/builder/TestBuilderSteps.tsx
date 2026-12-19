@@ -281,6 +281,18 @@ export function SettingsStep({
             label="Show rank among test takers"
             description="Allow students to see their rank (e.g. #2 of 40) on results and analytics."
           />
+          <Toggle
+            checked={Boolean(settings.showFeedbackToStudents)}
+            onChange={(checked) => update({ showFeedbackToStudents: checked })}
+            label="Show feedback to students"
+            description="Show professor-approved feedback on short and long answers on the student result page."
+          />
+          <Toggle
+            checked={settings.allowAiFeatures !== false}
+            onChange={(checked) => update({ allowAiFeatures: checked })}
+            label="Allow AI features"
+            description="Enable AI question generation in Step 2 and optional AI grading suggestions during manual review."
+          />
         </div>
 
         <div className="space-y-2 pt-2">

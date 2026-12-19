@@ -1,5 +1,11 @@
 # Evalynx — Progress Log
 
+## Day 4B — AI Question Generation & Grading Assist (Completed)
+- Added single lazy-loaded Firebase AI Logic gateway (`src/services/aiService.ts`, no client API key, App Check ready) with `zod` validation, `10s` cooldown, daily quota (`aiUsage/{professorId}/days/{YYYY-MM-DD}`, `50/day`), and prompt-injection defenses (`src/lib/aiPolicy.ts` + `aiPolicy.test.ts`).
+- Built `AiQuestionGeneratorModal` (Test Builder Step 2 `"Generate with AI"` + dashboard card → `/professor/tests/new?ai=1`, zero new dashboard widgets) with editable preview list, discard/regenerate-one, and `"AI-generated. Review before publishing."` banner.
+- Built `AiGradingSuggestionPanel` inside `SubmissionGradingView` (no PII sent, explicit **Accept** only — never auto-finalizes, sequential bulk suggest + cancel), gated student feedback on `showFeedbackToStudents`, added `allowAiFeatures` toggle, Demo Mode samples, and removed unused `@google/genai`.
+- Updated `docs/SECURITY.md`, `docs/DATABASE_SCHEMA.md`, `docs/FIRESTORE_RULES.md`, and `docs/ROADMAP.md`.
+
 ## Day 4A — On-Device Webcam Proctoring (Completed)
 - Added lazy-loaded `@mediapipe/tasks-vision` webcam monitoring (`src/features/proctoring/webcam/`) running on-device at 3–5 Hz with pure policy & unit tests (`webcamPolicy.ts` / `webcamPolicy.test.ts`), detections (`no_face`, `multiple_faces`, `looking_away`, `camera_blocked`, `camera_lost`, `camera_unavailable` — no `face_mismatch`), 10s cooldown, and 15s grace modal.
 - Wired only the 4 allowed surfaces: Test Builder Step 3/4 webcam settings (`Off`/`Optional`/`Required`, snapshot toggle, sensitivity, retention days), `JoinTestView` pre-exam camera check & privacy notice, `StudentAttemptView` draggable/minimisable preview, and `ViolationTimelineCard` type filters + clickable snapshot modal.

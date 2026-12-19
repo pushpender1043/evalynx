@@ -483,8 +483,8 @@ export function StudentResultView() {
                 </div>
               )}
 
-              {/* Professor Feedback */}
-              {grade?.feedback && (
+              {/* Professor-approved Feedback (shown only when enabled in test settings) */}
+              {Boolean(test.settings.showFeedbackToStudents) && grade?.feedback && (
                 <div className="clay-inset flex items-start gap-2.5 rounded-[18px] bg-[var(--semantic-mint-soft)]/60 p-3.5 text-xs text-[var(--text-primary)]">
                   <MessageSquare
                     className="mt-0.5 h-4 w-4 shrink-0 text-[var(--semantic-mint-text)]"

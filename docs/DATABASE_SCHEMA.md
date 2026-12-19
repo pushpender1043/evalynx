@@ -27,7 +27,7 @@ Assessment definition authored by a professor.
 - `durationMinutes`, `totalMarks`, `passingMarks`, `questionCount`: `number`
 - `enrolledCount`, `submittedCount`, `averageScore?`: `number`
 - `joinedStudentIds`: `string[]`
-- `settings`: `{ durationMinutes, startTime, endTime, shuffleQuestions, shuffleOptions, negativeMarking, attemptLimit, showResultMode: 'immediate' | 'after_review', passingMarks, showRankToStudents?: boolean }`
+- `settings`: `{ durationMinutes, startTime, endTime, shuffleQuestions, shuffleOptions, negativeMarking, attemptLimit, showResultMode: 'immediate' | 'after_review', passingMarks, showRankToStudents?: boolean, allowAiFeatures?: boolean (default true), showFeedbackToStudents?: boolean (default false) }`
 - `proctoring`: `{ enabled: boolean, preset?: 'standard' | 'strict', fullscreenRequired: boolean, maxTabSwitches: number, blockCopyPaste: boolean, webcamEnabled: boolean, autoSubmitOnLimit: boolean, watermarkEnabled?: boolean, blurOnWindowBlur?: boolean }`
 - `createdAt`, `updatedAt`: `Timestamp`
 
@@ -77,7 +77,7 @@ Tracks a single student's active or completed exam session, answers, shuffle ord
 - `score`, `totalMarks`, `percentage`: `number`
 - `passed`: `boolean`
 - `correctCount`, `wrongCount`, `skippedCount`, `pendingReviewCount`: `number`
-- `questionGrades`: `Record<questionId, { questionId, type, outcome, marksAwarded, maxMarks, negativeApplied, feedback?, evaluatedBy }>`
+- `questionGrades`: `Record<questionId, { questionId, type, outcome, marksAwarded, maxMarks, negativeApplied, feedback?, evaluatedBy, aiSuggested?: { marks: number; reasoning: string[]; confidence: 'low' | 'medium' | 'high'; model: string; suggestedAtMs: number } }>`
 - `showResultMode`: `'immediate' | 'after_review'`
 - `resultPublishedToStudent`: `boolean`
 - **Day 3 / 3B Proctoring & Professor Review Fields**:
@@ -116,6 +116,13 @@ Denormalized result summary keyed by `attemptId` for fast Professor & Student da
 
 ### `notifications/{notificationId}`
 User-targeted alerts (`userId`, `title`, `message`, `category`, `read`, `createdAt`). Includes live `'integrity'` alerts triggered when a monitored student reaches high risk or repeated warnings.
+
+### `aiUsage/{professorId}/days/{dayKey}` (Daily AI Quota Counter)
+Tracks per-professor daily AI requests (`dayKey` in `YYYY-MM-DD` UTC format) capped at `50/day` in security rules.
+- `professorId`: `string`
+- `dayKey`: `string` (`YYYY-MM-DD`)
+- `count`: `number` (integer `1..50`, increment-only by `+1`)
+- `updatedAt`: `Timestamp`
 
 ## 2. Security Rules Reference
 See **`docs/FIRESTORE_RULES.md`** for complete Cloud Firestore and Firebase Storage rules, console deployment instructions, and the optional Blaze-plan Cloud Function upgrade for strict server-only `private/answerKey` grading.
