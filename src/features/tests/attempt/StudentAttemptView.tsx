@@ -21,12 +21,15 @@ import { useThemeStore } from '../../../store/themeStore';
 import { useUIStore } from '../../../store/uiStore';
 import { attemptService } from '../../../services/attemptService';
 import {
+  ANSWER_SAVE_DEBOUNCE_MS,
+  ANSWER_SAVE_MIN_INTERVAL_MS,
   computeServerAnchoredRemainingSeconds,
   CONNECTION_GAP_THRESHOLD_MS,
   createRateLimitedSaver,
   detectHeartbeatGap,
   generateSessionId,
   HEARTBEAT_INTERVAL_MS,
+  serializeAttemptProgressSnapshot,
   type RateLimitedSaver,
 } from '../../../lib/examSecurity';
 import { formatTimerSeconds, hasAnswerContent } from '../../../lib/grading';
@@ -108,6 +111,7 @@ export function StudentAttemptView() {
   const rateLimitedSaverRef = useRef<RateLimitedSaver | null>(null);
   const latestAnswersRef = useRef<Record<string, AttemptAnswer>>({});
   const latestFlaggedRef = useRef<string[]>([]);
+  const lastSavedSnapshotRef = useRef<string>('');
 
   useEffect(() => {
     latestAnswersRef.current = answers;
@@ -269,6 +273,10 @@ export function StudentAttemptView() {
         setFlaggedIds(session.attempt.flaggedQuestionIds ?? []);
         latestAnswersRef.current = session.attempt.answers ?? {};
         latestFlaggedRef.current = session.attempt.flaggedQuestionIds ?? [];
+        lastSavedSnapshotRef.current = serializeAttemptProgressSnapshot(
+          latestAnswersRef.current,
+          latestFlaggedRef.current
+        );
 
         const endsAtMs =
           session.attempt.endsAtMs ??
@@ -349,6 +357,10 @@ export function StudentAttemptView() {
 
     const heartbeatTimer = window.setInterval(() => {
       if (sessionLockedRef.current || submittingRef.current) return;
+      // Only send lastSeen heartbeat writes while the exam tab is visible
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
       const now = Date.now();
       const localGap = detectHeartbeatGap(
         lastHeartbeatLocalRef.current,
@@ -402,19 +414,27 @@ export function StudentAttemptView() {
     return () => window.clearInterval(intervalId);
   }, [attempt, sessionLocked, executeSubmit]);
 
-  // Initialize rate-limited saver (debounce 800ms, max 1 write/sec)
+  // Initialize rate-limited saver (debounce 5s, max 1 write per 5s, skips unchanged snapshots)
   useEffect(() => {
     if (!attemptId) return;
     const saver = createRateLimitedSaver({
-      debounceMs: 800,
-      minIntervalMs: 1_000,
+      debounceMs: ANSWER_SAVE_DEBOUNCE_MS,
+      minIntervalMs: ANSWER_SAVE_MIN_INTERVAL_MS,
       save: async () => {
         if (submittingRef.current || sessionLockedRef.current) return;
+        const answersToSave = latestAnswersRef.current;
+        const flagsToSave = latestFlaggedRef.current;
+        const snapshot = serializeAttemptProgressSnapshot(answersToSave, flagsToSave);
+        if (snapshot === lastSavedSnapshotRef.current) {
+          setSaveState('saved');
+          return;
+        }
         try {
           await attemptService.saveAttemptProgress(attemptId, {
-            answers: latestAnswersRef.current,
-            flaggedQuestionIds: latestFlaggedRef.current,
+            answers: answersToSave,
+            flaggedQuestionIds: flagsToSave,
           });
+          lastSavedSnapshotRef.current = snapshot;
           setSaveState('saved');
         } catch {
           setSaveState('error');
@@ -425,12 +445,18 @@ export function StudentAttemptView() {
     return () => {
       saver.cancel();
       rateLimitedSaverRef.current = null;
+      void attemptService.flushPendingViolations(attemptId);
     };
   }, [attemptId]);
 
-  // Trigger rate-limited save whenever answers or review flags change
+  // Trigger rate-limited save only when answers or review flags actually changed
   useEffect(() => {
     if (!hydratedRef.current || !attemptId || submittingRef.current || sessionLockedRef.current) {
+      return;
+    }
+    const nextSnapshot = serializeAttemptProgressSnapshot(answers, flaggedIds);
+    if (nextSnapshot === lastSavedSnapshotRef.current) {
+      setSaveState('saved');
       return;
     }
     setSaveState('saving');

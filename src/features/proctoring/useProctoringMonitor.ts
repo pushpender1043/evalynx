@@ -215,6 +215,7 @@ export function useProctoringMonitor({
             strikeNumber: nextStrike,
             allViolationTypesSoFar: nextTypes,
           });
+          await attemptService.flushPendingViolations(currentAttempt.id);
         } catch {
           // Proceed with auto-submit even if logging fails
         }

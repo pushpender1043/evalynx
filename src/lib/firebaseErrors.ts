@@ -83,7 +83,7 @@ export function mapFirebaseError(error: unknown, fallback = 'Something went wron
       return 'Firebase Authentication is not properly configured. Check your Firebase environment variables.';
     case 'permission-denied':
     case 'firestore/permission-denied':
-      return 'Access denied by Firestore security rules. Verify your Firestore rules for this collection.';
+      return 'Access denied by Firestore security rules. Publish the rules from docs/FIRESTORE_RULES.md in Firebase Console, and verify App Check is not enforcing without a valid token.';
     case 'unavailable':
     case 'firestore/unavailable':
       return 'Unable to reach the database right now. Please check your connection and try again.';

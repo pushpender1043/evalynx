@@ -1,13 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ANSWER_SAVE_DEBOUNCE_MS,
+  ANSWER_SAVE_MIN_INTERVAL_MS,
   computeServerAnchoredRemainingSeconds,
   computeServerOffsetMs,
+  CONNECTION_GAP_THRESHOLD_MS,
   createRateLimitedSaver,
   detectHeartbeatGap,
   formatWatermarkText,
   generateSessionId,
+  HEARTBEAT_INTERVAL_MS,
   resolveProctoringPresetPolicy,
+  serializeAttemptProgressSnapshot,
+  VIOLATION_BATCH_WINDOW_MS,
 } from './examSecurity';
 
 test('generateSessionId produces unique prefixed session identifiers', () => {
@@ -26,9 +32,40 @@ test('server offset and anchored deadline countdown calculate accurate seconds',
 });
 
 test('detectHeartbeatGap flags gaps strictly above threshold', () => {
-  assert.deepEqual(detectHeartbeatGap(undefined, 100_000, 45_000), { isGap: false, gapSeconds: 0 });
-  assert.deepEqual(detectHeartbeatGap(60_000, 100_000, 45_000), { isGap: false, gapSeconds: 0 });
-  assert.deepEqual(detectHeartbeatGap(40_000, 100_000, 45_000), { isGap: true, gapSeconds: 60 });
+  assert.equal(HEARTBEAT_INTERVAL_MS, 60_000);
+  assert.equal(CONNECTION_GAP_THRESHOLD_MS, 150_000);
+  assert.equal(ANSWER_SAVE_DEBOUNCE_MS, 5_000);
+  assert.equal(ANSWER_SAVE_MIN_INTERVAL_MS, 5_000);
+  assert.equal(VIOLATION_BATCH_WINDOW_MS, 3_000);
+  assert.deepEqual(detectHeartbeatGap(undefined, 300_000), { isGap: false, gapSeconds: 0 });
+  assert.deepEqual(detectHeartbeatGap(150_000, 300_000), { isGap: false, gapSeconds: 0 });
+  assert.deepEqual(detectHeartbeatGap(100_000, 300_000), { isGap: true, gapSeconds: 200 });
+});
+
+test('serializeAttemptProgressSnapshot ignores updatedAtMs churn and detects real edits', () => {
+  const base = serializeAttemptProgressSnapshot(
+    {
+      q2: { selectedOptionIds: ['b', 'a'], updatedAtMs: 100 },
+      q1: { textAnswer: 'hello', updatedAtMs: 200 },
+    },
+    ['q2', 'q1']
+  );
+  const sameContent = serializeAttemptProgressSnapshot(
+    {
+      q1: { textAnswer: 'hello', updatedAtMs: 999 },
+      q2: { selectedOptionIds: ['a', 'b'], updatedAtMs: 888 },
+    },
+    ['q1', 'q2', 'q1']
+  );
+  const changed = serializeAttemptProgressSnapshot(
+    {
+      q1: { textAnswer: 'hello world', updatedAtMs: 999 },
+      q2: { selectedOptionIds: ['a', 'b'], updatedAtMs: 888 },
+    },
+    ['q1', 'q2']
+  );
+  assert.equal(base, sameContent);
+  assert.notEqual(base, changed);
 });
 
 test('formatWatermarkText includes name, email prefix, short attempt id, and HH:MM', () => {

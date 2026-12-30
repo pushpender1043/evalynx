@@ -111,7 +111,8 @@ export const authService = {
                 mapFirebaseError(error, 'Unable to load your profile. Please try again.'),
                 extractFirebaseErrorCode(error)
               );
-              callbacks.onResolved({ user: null, pendingOAuthUser: toPendingOAuthUser(fbUser) });
+              // Do not treat a profile read error (e.g. permission-denied) as a brand-new user
+              callbacks.onResolved({ user: null, pendingOAuthUser: null });
             }
           }
         },

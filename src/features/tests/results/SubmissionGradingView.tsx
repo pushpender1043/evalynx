@@ -461,14 +461,17 @@ export function SubmissionGradingView() {
                 <div className="space-y-2">
                   {q.options.map((opt) => {
                     const selected = (studentAns?.selectedOptionIds ?? []).includes(opt.id);
-                    const correct = (key?.correctAnswers ?? []).includes(opt.id);
+                    const hasKey = Boolean(key?.correctAnswers?.length);
+                    const correct = hasKey ? key!.correctAnswers.includes(opt.id) : false;
+                    const showCorrect = hasKey ? correct : selected && grade?.outcome === 'correct';
+                    const showWrong = hasKey ? selected && !correct : selected && grade?.outcome === 'wrong';
                     return (
                       <div
                         key={opt.id}
                         className={`clay-inset flex items-center justify-between rounded-[16px] px-4 py-2.5 text-sm ${
-                          correct
+                          showCorrect
                             ? 'bg-[var(--semantic-mint-soft)] text-[var(--semantic-mint-text)]'
-                            : selected
+                            : showWrong
                               ? 'bg-[var(--semantic-coral-soft)] text-[var(--semantic-coral-text)]'
                               : 'text-[var(--text-secondary)]'
                         }`}

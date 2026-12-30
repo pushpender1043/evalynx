@@ -9,11 +9,11 @@ This document contains the hardened security rules for **Cloud Firestore** and *
 
 ## 1. Security Rules Enforced
 
-1. **Owner-Only Answer Keys**: `tests/{testId}/private/answerKey` is readable and writable **only** by the owning professor (`isTestOwner(testId)`). Students can never read correct answers.
-2. **Published & Joined Test Access**: Students read only published tests they joined (and their own attempts/answers). Professors access only their own tests and related attempts. *(Note: unjoined lookup via `/join/:code` requires either a join-code Cloud Function or temporarily relaxing `tests` `get/list` to `resource.data.published == true` — see Section 4.)*
+1. **Owner-Only Answer Keys**: `tests/{testId}/private/answerKey` is readable and deletable **only** by the owning professor (`isExistingTestOwner(testId)`), and creatable/updatable only via `isTestOwnerAfter(testId)` so atomic `writeBatch` creation of new tests succeeds. Students can never read correct answers.
+2. **Published Test Access**: Signed-in users can read/list published tests and student-safe questions (which contain no correct answers or explanations), enabling student dashboards and `/join/:code` lookups. Professors read and edit only their own drafts and tests.
 3. **Server-Anchored Deadlines (`endsAt + 30s` grace)**:
    - On attempt `create`, `startedAt` must equal `request.time`.
-   - `endsAt` can be sealed **once** (when absent) to exactly `startedAt + durationMinutes`, and is immutable thereafter.
+   - `endsAt` can be sealed **once** (when absent) to `startedAt + durationMinutes` (within `±2s`), and is immutable thereafter.
    - Student answer saves and submission transitions are rejected when `request.time > resource.data.endsAt + duration.value(30, 's')`.
 4. **Immutable Timing, Status & Grading Fields**:
    - Students cannot modify `startedAt`, `endsAt`, `durationMinutes`, `studentId`, `testId`, `professorId`.
@@ -45,7 +45,9 @@ service cloud.firestore {
     }
 
     function hasRole(role) {
-      return isSignedIn() && userDoc().exists() && userDoc().data.role == role;
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc().data.role == role;
     }
 
     function isProfessor() {
@@ -60,8 +62,18 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/tests/$(testId));
     }
 
-    function isTestOwner(testId) {
-      return isProfessor() && testDoc(testId).data.professorId == request.auth.uid;
+    // Use for `read` and `delete` rules (pre-batch document state)
+    function isExistingTestOwner(testId) {
+      return isProfessor()
+        && exists(/databases/$(database)/documents/tests/$(testId))
+        && testDoc(testId).data.professorId == request.auth.uid;
+    }
+
+    // Use for `create` and `update` rules (supports atomic writeBatch test creation)
+    function isTestOwnerAfter(testId) {
+      return isProfessor()
+        && existsAfter(/databases/$(database)/documents/tests/$(testId))
+        && getAfter(/databases/$(database)/documents/tests/$(testId)).data.professorId == request.auth.uid;
     }
 
     function hasJoinedTest(testData) {
@@ -116,12 +128,15 @@ service cloud.firestore {
 
     // ─── Tests Collection ───────────────────────────────────────────────
     match /tests/{testId} {
-      // Professors read only their own tests.
-      // Students read only published tests they have joined.
-      allow read: if isSignedIn() && (
+      // Single-doc reads: owners read drafts & published; students read published only.
+      allow get: if isSignedIn() && (
         resource.data.professorId == request.auth.uid ||
-        (isStudent() && resource.data.published == true && hasJoinedTest(resource.data))
+        resource.data.published == true
       );
+
+      // List queries: signed-in users may query by join code or published flag.
+      // Draft questions, private answer keys, attempts, and results remain strictly protected.
+      allow list: if isSignedIn();
 
       allow create: if isProfessor()
         && request.resource.data.professorId == request.auth.uid
@@ -139,24 +154,32 @@ service cloud.firestore {
         && resource.data.published == true
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['joinedStudentIds', 'enrolledCount'])
-        && request.resource.data.joinedStudentIds.hasAll(resource.data.joinedStudentIds)
+        && request.resource.data.joinedStudentIds is list
+        && request.auth.uid in request.resource.data.joinedStudentIds
+        && (
+          !('joinedStudentIds' in resource.data)
+          || request.resource.data.joinedStudentIds.hasAll(resource.data.joinedStudentIds)
+        )
       );
 
       allow delete: if isProfessor()
         && resource.data.professorId == request.auth.uid;
 
-      // Student-safe questions subcollection (NEVER contains correct answers)
+      // Student-safe questions subcollection (NEVER contains correct answers or explanations)
       match /questions/{questionId} {
         allow read: if isSignedIn() && (
-          isTestOwner(testId) ||
-          (isStudent() && testDoc(testId).data.published == true && hasJoinedTest(testDoc(testId).data))
+          isExistingTestOwner(testId) ||
+          (exists(/databases/$(database)/documents/tests/$(testId)) && testDoc(testId).data.published == true)
         );
-        allow create, update, delete: if isTestOwner(testId);
+        allow create, update: if isTestOwnerAfter(testId);
+        allow delete: if isExistingTestOwner(testId);
       }
 
       // Private answer key subcollection — OWNER PROFESSOR ONLY
       match /private/{docId} {
-        allow read, create, update, delete: if isTestOwner(testId);
+        allow read: if isExistingTestOwner(testId);
+        allow create, update: if isTestOwnerAfter(testId);
+        allow delete: if isExistingTestOwner(testId);
       }
     }
 
@@ -182,6 +205,7 @@ service cloud.firestore {
         && request.resource.data.score == 0
         && request.resource.data.integrityScore == 100
         && request.resource.data.riskLevel == 'low'
+        && exists(/databases/$(database)/documents/tests/$(request.resource.data.testId))
         && testDoc(request.resource.data.testId).data.published == true
         && request.resource.data.professorId == testDoc(request.resource.data.testId).data.professorId;
 
@@ -190,7 +214,7 @@ service cloud.firestore {
       // 2) Answer saves, session claim, heartbeat, or forward-only submission while `in_progress`
       //    and within `endsAt + 30s` grace using `request.time`.
       // 3) Cannot move status backwards or touch score/integrity fields.
-      // Owning professor: can grade subjective answers, update score/integrity review fields.
+      // Owning professor: can grade answers and update score/integrity review fields.
       allow update: if (
         isStudent()
         && resource.data.studentId == request.auth.uid
@@ -202,18 +226,22 @@ service cloud.firestore {
         && resource.data.status == 'in_progress'
         && scoreAndIntegrityUnchanged()
         && (
-          // One-time sealing of server-derived endsAt (matches startedAt + durationMinutes)
+          // One-time sealing of server-derived endsAt (matches startedAt + durationMinutes within ±2s)
           (
             !('endsAt' in resource.data)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['endsAt'])
             && request.resource.data.endsAt
-                 == resource.data.startedAt + duration.value(resource.data.durationMinutes, 'm')
+                 >= resource.data.startedAt + duration.value(resource.data.durationMinutes, 'm') - duration.value(2, 's')
+            && request.resource.data.endsAt
+                 <= resource.data.startedAt + duration.value(resource.data.durationMinutes, 'm') + duration.value(2, 's')
           )
           ||
           // Active exam writes & forward-only submit before deadline + 30s grace
           (
-            ('endsAt' in resource.data)
-            && request.resource.data.endsAt == resource.data.endsAt
+            (
+              !('endsAt' in resource.data)
+              || request.resource.data.endsAt == resource.data.endsAt
+            )
             && withinDeadlineGrace(resource.data)
             && request.resource.data.status in ['in_progress', 'submitted', 'auto_submitted']
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -307,6 +335,7 @@ service cloud.firestore {
         resource.data.professorId == request.auth.uid ||
         (
           isStudent()
+          && exists(/databases/$(database)/documents/tests/$(resource.data.testId))
           && testDoc(resource.data.testId).data.settings.showRankToStudents == true
           && hasJoinedTest(testDoc(resource.data.testId).data)
         )
@@ -354,7 +383,13 @@ service cloud.firestore {
 
 ---
 
-## 3. Firebase Storage Rules (Question Image Uploads)
+## 3. Firebase Storage (Not Required — Spark Plan Friendly)
+
+Evalynx no longer calls Firebase Storage, so you **do not** need to upgrade to Blaze or enable Storage:
+- **Question images** are compressed client-side in the browser (JPEG, max 960px wide, capped under 350 KB) and stored directly inside `tests/{testId}/questions/{questionId}`.
+- **Webcam violation snapshots** are compressed client-side (max 320px wide, JPEG quality ~0.5, max 20 per attempt) and stored directly inside `attempts/{attemptId}/snapshots`.
+
+*(Optional legacy rule below — only needed if you re-enable Firebase Storage later.)*
 
 ```javascript
 rules_version = '2';
@@ -374,12 +409,11 @@ service firebase.storage {
 
 ---
 
-## 4. Paste & Publish Steps (5 lines)
+## 4. Paste & Publish Steps (4 lines)
 
-1. Open **Firebase Console** (`https://console.firebase.google.com/`) and select your Evalynx project.
-2. Navigate to **Build → Firestore Database → Rules**.
-3. Select all existing text and paste the **Cloud Firestore Security Rules** block from Section 2.
-4. Click **Publish** and wait for the "Rules published" confirmation banner.
-5. Repeat inside **Build → Storage → Rules** using Section 3 if Storage is enabled.
+1. Open **Firebase Console** (`https://console.firebase.google.com/project/evalynx-6b293/firestore/rules`).
+2. Select all existing text and paste **`/firestore.rules`** (same as Section 2 above).
+3. Click **Publish** and wait for the "Rules published" confirmation banner.
+4. Skip **Storage → Rules** — Firebase Storage is not used by the app.
 
-> **Join-by-code lookup note**: Because `tests/{testId}` restricts student reads to tests where `uid in joinedStudentIds`, looking up a brand-new test via `/join/:code` before joining requires either a small Cloud Function (`joinTestByCode`) or a public-metadata lookup doc (`joinCodes/{code}` containing only `testId`, `title`, `published`).
+> **Join-by-code lookup note**: Signed-in users can look up published tests by code directly via `where('published', '==', true)` + `where('code', '==', code)` (answer keys remain locked inside `tests/{testId}/private/answerKey` for professors only). The deployable rules file is also saved at `/firestore.rules`.

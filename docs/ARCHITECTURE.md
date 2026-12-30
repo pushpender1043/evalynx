@@ -57,3 +57,8 @@ UI components never import `firebase/auth`, `firebase/firestore`, or `firebase/s
 - **Shared Protected**: `/join/:code` (Student join with pre-test monitoring checklist & start/resume flow; Professor preview with Builder/Submissions links).
 - **Professor Routes (`RoleRoute`)**: `/professor/dashboard`, `/professor/tests`, `/professor/tests/new`, `/professor/tests/:id/edit`, `/professor/tests/:id/submissions`, `/professor/tests/:id/submissions/:attemptId`, `/professor/analytics`, `/professor/tests/:id/analytics`, `/professor/settings`.
 - **Student Routes (`RoleRoute`)**: `/student/dashboard`, `/student/tests`, `/student/attempt/:attemptId` (distraction-free monitored shell), `/student/results/:attemptId`, `/student/analytics`, `/student/settings`.
+
+## 5. Exam Attempt Firestore Write Optimization
+- Heartbeat `lastSeen` writes run every `60s` while the tab is visible (`connection_gap` threshold `150s`), keeping `onSnapshot` + `BroadcastChannel` takeover instantaneous.
+- Answer & flag saves debounce/rate-limit to at most 1 batched write per `5s` per attempt, skipping no-op saves via `serializeAttemptProgressSnapshot` (ignores `updatedAtMs` churn).
+- Proctoring violation events buffer in a `3s` window per attempt and commit via a single Firestore `writeBatch` (preserving subcollection + summary data, flushed immediately before submit/auto-submit).

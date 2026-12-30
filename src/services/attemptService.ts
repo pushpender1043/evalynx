@@ -14,13 +14,14 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   DemoReadOnlyError,
   isDemoModeActive,
   triggerDemoWriteGuard,
 } from '../features/demo/demoStore';
-import { generateSessionId } from '../lib/examSecurity';
+import { generateSessionId, VIOLATION_BATCH_WINDOW_MS } from '../lib/examSecurity';
 import { handleFirestoreError, OperationType } from '../lib/firestoreError';
 import { computeEffectiveTestStatus, gradeAttempt, shuffleArray } from '../lib/grading';
 import { computeIntegrityMetrics, isStrikeCountableViolation, VIOLATION_LABELS } from '../lib/proctoring';
@@ -44,6 +45,23 @@ import type {
 } from '../types';
 import { requireFirebaseDb } from './firebase';
 import { testService } from './testService';
+
+interface PendingViolationItem {
+  docId: string;
+  type: ViolationType;
+  label: string;
+  strikeNumber: number;
+  professorId: string;
+  studentName: string;
+  testTitle: string;
+  metrics: ReturnType<typeof computeIntegrityMetrics>;
+  payload: Record<string, unknown>;
+}
+
+const pendingViolationQueues = new Map<
+  string,
+  { items: PendingViolationItem[]; timerId: ReturnType<typeof setTimeout> | null }
+>();
 
 function toMillis(val: unknown): number {
   if (typeof val === 'number' && Number.isFinite(val)) return val;
@@ -442,6 +460,76 @@ export const attemptService = {
     return docRef.id;
   },
 
+  async flushPendingViolations(attemptId: string): Promise<void> {
+    const queue = pendingViolationQueues.get(attemptId);
+    if (!queue) return;
+    if (queue.timerId !== null) {
+      clearTimeout(queue.timerId);
+      queue.timerId = null;
+    }
+    const items = queue.items.splice(0, queue.items.length);
+    if (items.length === 0) {
+      pendingViolationQueues.delete(attemptId);
+      return;
+    }
+    pendingViolationQueues.delete(attemptId);
+
+    const db = requireFirebaseDb();
+    const lastItem = items[items.length - 1];
+    const latestSummary = lastItem.metrics;
+
+    const commitWithSummary = async () => {
+      const batch = writeBatch(db);
+      for (const item of items) {
+        const ref = doc(db, 'attempts', attemptId, 'violations', item.docId);
+        batch.set(ref, item.payload);
+      }
+      batch.update(doc(db, 'attempts', attemptId), {
+        violationCount: latestSummary.violationCount,
+        tabSwitchCount: latestSummary.tabSwitchCount,
+        integrityScore: latestSummary.integrityScore,
+        riskLevel: latestSummary.riskLevel,
+        primaryViolationReason: lastItem.label,
+        lastSyncedAt: serverTimestamp(),
+      });
+      await batch.commit();
+    };
+
+    try {
+      await commitWithSummary();
+    } catch (error) {
+      // Fallback: if rules block student writes to summary fields on attempts/{id},
+      // still persist the immutable violation subcollection docs in one batch.
+      console.warn('Batched violation + summary commit failed, retrying subcollection only:', error);
+      try {
+        const subOnlyBatch = writeBatch(db);
+        for (const item of items) {
+          const ref = doc(db, 'attempts', attemptId, 'violations', item.docId);
+          subOnlyBatch.set(ref, item.payload);
+        }
+        await subOnlyBatch.commit();
+      } catch (subErr) {
+        console.warn('Could not write violation subcollection batch:', subErr);
+      }
+    }
+
+    for (const item of items) {
+      if (
+        isStrikeCountableViolation(item.type) &&
+        (item.metrics.riskLevel === 'high' || item.strikeNumber >= 2)
+      ) {
+        testService
+          .createNotification({
+            userId: item.professorId,
+            title: `Integrity alert — ${item.studentName}`,
+            message: `${item.label} logged (warning ${item.strikeNumber}) during ${item.testTitle}.`,
+            category: 'integrity',
+          })
+          .catch(() => {});
+      }
+    }
+  },
+
   async logViolation(params: {
     attemptId: string;
     testId: string;
@@ -470,10 +558,18 @@ export const attemptService = {
     const metrics = computeIntegrityMetrics(
       params.allViolationTypesSoFar.map((t) => ({ type: t }))
     );
+    const createdId = doc(collection(db, 'attempts', params.attemptId, 'violations')).id;
 
-    let createdId = `vio-${timestampMs}`;
-    try {
-      const docRef = await addDoc(collection(db, 'attempts', params.attemptId, 'violations'), {
+    const entry: PendingViolationItem = {
+      docId: createdId,
+      type: params.type,
+      label,
+      strikeNumber: params.strikeNumber,
+      professorId: params.professorId,
+      studentName: params.studentName,
+      testTitle: params.testTitle,
+      metrics,
+      payload: {
         attemptId: params.attemptId,
         testId: params.testId,
         studentId: params.studentId,
@@ -487,35 +583,20 @@ export const attemptService = {
         ...(params.snapshotId ? { snapshotId: params.snapshotId } : {}),
         timestamp: serverTimestamp(),
         timestampMs,
-      });
-      createdId = docRef.id;
-    } catch (error) {
-      // Even if subcollection rule fails, still attempt updating summary on attempt doc below
-      console.warn('Could not write violation subcollection doc:', error);
-    }
+      },
+    };
 
-    try {
-      await updateDoc(doc(db, 'attempts', params.attemptId), {
-        violationCount: metrics.violationCount,
-        tabSwitchCount: metrics.tabSwitchCount,
-        integrityScore: metrics.integrityScore,
-        riskLevel: metrics.riskLevel,
-        primaryViolationReason: label,
-        lastSyncedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      console.warn('Could not update attempt integrity metrics:', error);
+    let queue = pendingViolationQueues.get(params.attemptId);
+    if (!queue) {
+      queue = { items: [], timerId: null };
+      pendingViolationQueues.set(params.attemptId, queue);
     }
+    queue.items.push(entry);
 
-    if (isStrikeCountableViolation(params.type) && (metrics.riskLevel === 'high' || params.strikeNumber >= 2)) {
-      testService
-        .createNotification({
-          userId: params.professorId,
-          title: `Integrity alert — ${params.studentName}`,
-          message: `${label} logged (warning ${params.strikeNumber}) during ${params.testTitle}.`,
-          category: 'integrity',
-        })
-        .catch(() => {});
+    if (queue.timerId === null) {
+      queue.timerId = setTimeout(() => {
+        void attemptService.flushPendingViolations(params.attemptId);
+      }, VIOLATION_BATCH_WINDOW_MS);
     }
 
     return {
@@ -673,19 +754,26 @@ export const attemptService = {
 
       const freshSnap = await getDocFromServer(attemptRef).catch(() => getDoc(attemptRef));
       const freshData = (freshSnap.data() as Record<string, unknown>) ?? {};
-      const startedAtMs = toMillis(freshData.startedAt);
-      const serverEndsAtMs = startedAtMs + test.settings.durationMinutes * 60_000;
+      const rawStartedAt = freshData.startedAt;
+      const startedAtTs = rawStartedAt instanceof Timestamp ? rawStartedAt : null;
+      const startedAtMs = toMillis(rawStartedAt);
+      const serverEndsAt = startedAtTs
+        ? new Timestamp(
+            startedAtTs.seconds + test.settings.durationMinutes * 60,
+            startedAtTs.nanoseconds
+          )
+        : Timestamp.fromMillis(startedAtMs + test.settings.durationMinutes * 60_000);
 
       // Seal server-anchored endsAt once immediately after server startedAt is known
-      if (!freshData.endsAt) {
+      if (!freshData.endsAt && startedAtTs) {
         await updateDoc(attemptRef, {
-          endsAt: Timestamp.fromMillis(serverEndsAtMs),
+          endsAt: serverEndsAt,
         }).catch(() => {});
       }
 
       const attempt = mapAttemptDoc(freshSnap.id, {
         ...freshData,
-        endsAt: freshData.endsAt ?? Timestamp.fromMillis(serverEndsAtMs),
+        endsAt: freshData.endsAt ?? serverEndsAt,
       });
       return { attempt, resumed: false };
     } catch (error) {
@@ -826,6 +914,9 @@ export const attemptService = {
     const db = requireFirebaseDb();
     const attemptRef = doc(db, 'attempts', params.attemptId);
 
+    // Flush any queued proctoring events before locking the attempt
+    await this.flushPendingViolations(params.attemptId);
+
     try {
       const snap = await getDoc(attemptRef);
       if (!snap.exists()) {
@@ -941,12 +1032,13 @@ export const attemptService = {
         };
       }
 
-      // Fallback when answerKey is strictly server-private: lock as submitted pending review
+      // Fallback when answerKey is strictly server-private: lock as submitted pending review.
+      // Best-effort metadata update (hardened rules lock pendingReviewCount/resultPublishedToStudent to professors).
       await updateDoc(attemptRef, {
         timeTakenSeconds,
         pendingReviewCount: publicQuestions.length,
         resultPublishedToStudent: false,
-      });
+      }).catch(() => {});
 
       return {
         ...lockedAttempt,

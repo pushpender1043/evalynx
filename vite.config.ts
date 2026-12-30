@@ -85,7 +85,6 @@ export default defineConfig(({mode}) => {
         'firebase/app-check',
         'firebase/auth',
         'firebase/firestore',
-        'firebase/storage',
       ],
     },
     server: {

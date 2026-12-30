@@ -11,7 +11,6 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import {
   DemoReadOnlyError,
   getActiveDemoRole,
@@ -40,7 +39,7 @@ import type {
   TopicMastery,
   UserProfile,
 } from '../types';
-import { isFirebaseConfigured, requireFirebaseDb, requireFirebaseStorage } from './firebase';
+import { isFirebaseConfigured, requireFirebaseDb } from './firebase';
 
 export function toIsoString(val: unknown): string {
   if (typeof val === 'string') return val;
@@ -300,7 +299,12 @@ export const testService = {
     const target = normalizeTestCode(rawCode);
     const path = 'tests';
     try {
-      const q = query(collection(db, path), where('code', '==', target), limit(1));
+      const q = query(
+        collection(db, path),
+        where('published', '==', true),
+        where('code', '==', target),
+        limit(1)
+      );
       const snap = await getDocs(q);
       if (snap.empty) return null;
       const docSnap = snap.docs[0];
@@ -389,17 +393,22 @@ export const testService = {
       code = generateSixCharJoinCode();
     }
 
-    // Ensure unique 6-character join code across Firestore tests
+    // Ensure unique 6-character join code across published Firestore tests
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
         const collisionSnap = await getDocs(
-          query(collection(db, 'tests'), where('code', '==', code), limit(2))
+          query(
+            collection(db, 'tests'),
+            where('published', '==', true),
+            where('code', '==', code),
+            limit(2)
+          )
         );
         const hasOtherOwner = collisionSnap.docs.some((d) => d.id !== testId);
         if (!hasOtherOwner) break;
         code = generateSixCharJoinCode();
       } catch {
-        // If rules restrict broad code queries for drafts, keep generated 6-char code
+        // Keep generated 6-char code if rules restrict collision check
         break;
       }
     }
@@ -583,10 +592,14 @@ export const testService = {
     }
   },
 
+  /**
+   * Compresses question images client-side into a Firestore-safe JPEG data URL
+   * so question diagrams work on the free Firebase Spark plan without paid Storage.
+   */
   async uploadQuestionImage(
-    professorId: string,
-    testId: string,
-    questionId: string,
+    _professorId: string,
+    _testId: string,
+    _questionId: string,
     file: File
   ): Promise<string> {
     if (triggerDemoWriteGuard('upload question images')) {
@@ -599,15 +612,55 @@ export const testService = {
       throw new Error('Image must be 5 MB or smaller.');
     }
 
-    const storage = requireFirebaseStorage();
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const fileRef = storageRef(
-      storage,
-      `question-images/${professorId}/${testId || 'draft'}/${questionId}-${Date.now()}-${safeName}`
-    );
+    const MAX_DATA_URL_CHARS = 350_000;
+    const objectUrl = URL.createObjectURL(file);
 
-    await uploadBytes(fileRef, file, { contentType: file.type });
-    return await getDownloadURL(fileRef);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Could not read the selected image file.'));
+        el.src = objectUrl;
+      });
+
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Your browser could not process this image.');
+      }
+
+      const maxWidths = [960, 720, 560, 420];
+      const qualities = [0.78, 0.65, 0.52, 0.42];
+      let bestDataUrl = '';
+
+      for (const maxWidth of maxWidths) {
+        const scale = img.naturalWidth > maxWidth ? maxWidth / img.naturalWidth : 1;
+        const width = Math.max(1, Math.round(img.naturalWidth * scale));
+        const height = Math.max(1, Math.round(img.naturalHeight * scale));
+        canvas.width = width;
+        canvas.height = height;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        for (const quality of qualities) {
+          const dataUrl = canvas.toDataURL('image/jpeg', quality);
+          bestDataUrl = dataUrl;
+          if (dataUrl.length <= MAX_DATA_URL_CHARS) {
+            return dataUrl;
+          }
+        }
+      }
+
+      if (bestDataUrl.length <= MAX_DATA_URL_CHARS) {
+        return bestDataUrl;
+      }
+      throw new Error(
+        'This image is still too detailed after compression. Please use a smaller or simpler image.'
+      );
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
   },
 
   async getProfessorDashboardData(professorId: string): Promise<{

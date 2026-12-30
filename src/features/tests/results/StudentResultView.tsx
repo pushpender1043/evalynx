@@ -424,7 +424,17 @@ export function StudentResultView() {
                 <div className="space-y-2">
                   {q.options.map((opt, optIdx) => {
                     const chosen = studentAns?.selectedOptionIds?.includes(opt.id) ?? false;
-                    const isCorrectOpt = keyEntry?.correctAnswers?.includes(opt.id) ?? false;
+                    const hasAnswerKey = Boolean(keyEntry?.correctAnswers?.length);
+                    const isCorrectOpt = hasAnswerKey
+                      ? keyEntry!.correctAnswers.includes(opt.id)
+                      : false;
+                    const showAsCorrect = hasAnswerKey
+                      ? isCorrectOpt
+                      : chosen && outcome === 'correct';
+                    const showAsWrong = hasAnswerKey
+                      ? chosen && !isCorrectOpt
+                      : chosen && outcome === 'wrong';
+                    const showAsNeutralChosen = !hasAnswerKey && chosen && !showAsCorrect && !showAsWrong;
                     const letter = String.fromCharCode(65 + optIdx);
 
                     return (
@@ -432,11 +442,13 @@ export function StudentResultView() {
                         key={opt.id}
                         className={cn(
                           'flex items-center justify-between gap-3 rounded-[16px] px-4 py-3 text-sm',
-                          isCorrectOpt
+                          showAsCorrect
                             ? 'bg-[var(--semantic-mint-soft)] text-[var(--semantic-mint-text)]'
-                            : chosen && !isCorrectOpt
+                            : showAsWrong
                               ? 'bg-[var(--semantic-coral-soft)] text-[var(--semantic-coral-text)]'
-                              : 'clay-inset text-[var(--text-secondary)]'
+                              : showAsNeutralChosen
+                                ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                                : 'clay-inset text-[var(--text-secondary)]'
                         )}
                       >
                         <div className="flex items-center gap-2.5">
@@ -447,10 +459,10 @@ export function StudentResultView() {
                         </div>
                         <div className="flex shrink-0 items-center gap-2 text-xs font-bold">
                           {chosen && <span>Your choice</span>}
-                          {isCorrectOpt && (
+                          {showAsCorrect && (
                             <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                           )}
-                          {chosen && !isCorrectOpt && (
+                          {showAsWrong && (
                             <XCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
                           )}
                         </div>

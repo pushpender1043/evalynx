@@ -6,7 +6,6 @@ import {
 } from 'firebase/app-check';
 import { getAuth, type Auth } from 'firebase/auth';
 import { getFirestore, type Firestore } from 'firebase/firestore';
-import { getStorage, type FirebaseStorage } from 'firebase/storage';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY as string | undefined,
@@ -38,7 +37,6 @@ export const isFirebaseConfigured = Boolean(
 let firebaseApp: FirebaseApp | null = null;
 let firebaseAuth: Auth | null = null;
 let firebaseDb: Firestore | null = null;
-let firebaseStorage: FirebaseStorage | null = null;
 let firebaseAppCheck: AppCheck | null = null;
 
 export function ensureFirebaseAppCheck(): AppCheck | null {
@@ -61,9 +59,6 @@ if (isFirebaseConfigured) {
   firebaseApp = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
   firebaseAuth = getAuth(firebaseApp);
   firebaseDb = databaseId ? getFirestore(firebaseApp, databaseId) : getFirestore(firebaseApp);
-  if (firebaseConfig.storageBucket) {
-    firebaseStorage = getStorage(firebaseApp);
-  }
   ensureFirebaseAppCheck();
 }
 
@@ -97,7 +92,7 @@ export function getFirebaseInitStatus() {
     appInitialized: Boolean(firebaseApp),
     authReady: Boolean(firebaseAuth),
     firestoreReady: Boolean(firebaseDb),
-    storageReady: Boolean(firebaseStorage),
+    storageReady: false,
     appCheckEnabled: Boolean(firebaseAppCheck),
   };
 }
@@ -120,13 +115,4 @@ export function requireFirebaseDb(): Firestore {
   return firebaseDb;
 }
 
-export function requireFirebaseStorage(): FirebaseStorage {
-  if (!firebaseStorage) {
-    throw new Error(
-      'Firebase Storage is not configured. Add VITE_FIREBASE_STORAGE_BUCKET and enable Storage in Firebase Console.'
-    );
-  }
-  return firebaseStorage;
-}
-
-export { firebaseApp, firebaseAuth, firebaseDb, firebaseStorage };
+export { firebaseApp, firebaseAuth, firebaseDb };

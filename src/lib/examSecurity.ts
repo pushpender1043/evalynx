@@ -1,8 +1,31 @@
-import type { ProctoringPolicy, ProctoringPreset } from '../types';
+import type { AttemptAnswer, ProctoringPolicy, ProctoringPreset } from '../types';
 
-export const HEARTBEAT_INTERVAL_MS = 15_000;
-export const CONNECTION_GAP_THRESHOLD_MS = 45_000;
+export const HEARTBEAT_INTERVAL_MS = 60_000;
+export const CONNECTION_GAP_THRESHOLD_MS = 150_000;
 export const ATTEMPT_DEADLINE_GRACE_MS = 30_000;
+export const ANSWER_SAVE_DEBOUNCE_MS = 5_000;
+export const ANSWER_SAVE_MIN_INTERVAL_MS = 5_000;
+export const VIOLATION_BATCH_WINDOW_MS = 3_000;
+
+/**
+ * Produces a deterministic fingerprint of answer contents and flagged IDs,
+ * ignoring transient `updatedAtMs` timestamps so no-op writes are skipped.
+ */
+export function serializeAttemptProgressSnapshot(
+  answers: Record<string, AttemptAnswer>,
+  flaggedQuestionIds: string[]
+): string {
+  const normalizedAnswers = Object.keys(answers)
+    .sort()
+    .map((qId) => {
+      const entry = answers[qId];
+      const options = entry?.selectedOptionIds ? [...entry.selectedOptionIds].sort() : undefined;
+      const text = entry?.textAnswer ?? undefined;
+      return [qId, options ?? null, text ?? null];
+    });
+  const normalizedFlags = [...new Set(flaggedQuestionIds)].sort();
+  return JSON.stringify({ a: normalizedAnswers, f: normalizedFlags });
+}
 
 /**
  * Generates a unique per-tab session identifier for single-active-session enforcement.

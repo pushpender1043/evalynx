@@ -1,5 +1,5 @@
 import { firebaseAuth } from '../services/firebase';
-import { mapFirebaseError } from './firebaseErrors';
+import { AuthMappedError, extractFirebaseErrorCode, mapFirebaseError } from './firebaseErrors';
 
 export enum OperationType {
   CREATE = 'create',
@@ -52,5 +52,8 @@ export function handleFirestoreError(
   };
 
   console.error('Firestore Error:', JSON.stringify(errInfo));
-  throw new Error(mapFirebaseError(error, 'Unable to sync data with Firestore right now.'));
+  throw new AuthMappedError(
+    mapFirebaseError(error, 'Unable to sync data with Firestore right now.'),
+    extractFirebaseErrorCode(error)
+  );
 }
